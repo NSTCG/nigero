@@ -20,6 +20,19 @@ import {
 } from './game/leaderboard';
 import { PlayerAvatar } from './game/playerController';
 import { SpecimenController } from './game/specimen';
+import {
+  INTRO_BEATS,
+  FINAL_REVELATION,
+  StoryCinematic,
+} from './game/storySystem';
+import {
+  getThemeById,
+  cycleThemeId,
+  loadInitialThemeId,
+  saveThemeId,
+  LocationTheme,
+} from './game/themes';
+import { buildTvNetwork, TvNetwork } from './game/tvSystem';
 import { buildLabWorld, LightVisual, WorldVisuals } from './game/worldBuilder';
 import { WristWatchRenderer } from './game/wristWatch';
 import { NetMessage, PeerRoomManager } from './net/peerRoom';
@@ -31,6 +44,10 @@ import {
   LabLayout,
   Vec2,
 } from './types';
+import {
+  HubEnvironment,
+  UiHeadingPlate,
+} from './xr/hubEnvironment';
 import {
   BrightnessPreset,
   SpatialUiState,
@@ -59,6 +76,7 @@ class LabEscapeGame {
   private peerStatus = 'Host a room to generate a 5-letter code & invite link.';
 
   private currentLevel = 1;
+  private currentSeed = 1;
   private levelsCleared = 0;
   private totalRunTimeMs = 0;
   private lastLevelMs = 0;
@@ -76,6 +94,21 @@ class LabEscapeGame {
   private brightness: BrightnessPreset = this.loadInitialBrightness();
   private mobileUi = false;
   private mobileUserOverridden = false;
+
+  // ---- LOCATION THEME (procedural scene re-skin; gameplay unchanged) ----
+  private themeId: string = loadInitialThemeId();
+  private theme: LocationTheme = getThemeById(loadInitialThemeId());
+
+  // ---- STORY MODE: memory-trigger TV network + awakening cinematic ----
+  private tvNetwork: TvNetwork | null = null;
+  private storyCinematic = new StoryCinematic();
+  private lastMemoryCount = -1;
+  private memoryTotal = 7;
+
+  // ---- SKY-SPHERE UI HUB + BLINK TRANSITIONS ----
+  private hub = new HubEnvironment();
+  private headingPlate = new UiHeadingPlate();
+  private pendingBlink: (() => void) | null = null;
 
   private layout!: LabLayout;
   private world!: WorldVisuals;
@@ -102,8 +135,6 @@ class LabEscapeGame {
   private readonly sceneTapRaycaster = new THREE.Raycaster();
   private mobileTappedTargetId: string | null = null;
 
-  // Dedicated VR Void UI Room & Seamless Black Dimming Curtain
-  private vrVoidGroup = new THREE.Group();
   private fadeOpacity = 0;
   private fadeTarget = 0;
   private fadeHoldTimer = 0;
@@ -120,6 +151,8 @@ class LabEscapeGame {
     objKeyText: document.getElementById('obj-key-text')!,
     objExit: document.getElementById('obj-exit')!,
     objExitText: document.getElementById('obj-exit-text')!,
+    objMemory: document.getElementById('obj-memory')!,
+    objMemoryText: document.getElementById('obj-memory-text')!,
     objMonsterEnraged: document.getElementById('obj-monster-enraged')!,
     terrorVignette: document.getElementById('terror-vignette')!,
     toast: document.getElementById('hud-toast')!,
@@ -147,9 +180,9 @@ class LabEscapeGame {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = this.getBrightnessConfig().exposure;
 
-    this.scene.background = new THREE.Color(0x030609);
+    this.scene.background = new THREE.Color(this.theme.backgroundColor);
     this.scene.fog = new THREE.FogExp2(
-      0x04070b,
+      this.theme.fogColor,
       this.getBrightnessConfig().fogDensity
     );
 
@@ -525,7 +558,8 @@ class LabEscapeGame {
     const cfg = this.getBrightnessConfig();
     this.renderer.toneMappingExposure = cfg.exposure;
     if (this.world?.ambientLight) {
-      this.world.ambientLight.color.setHex(cfg.ambientColor);
+      // Ambient tint follows the active LOCATION theme
+      this.world.ambientLight.color.setHex(this.theme.ambientColor);
       this.world.ambientLight.intensity = cfg.ambientIntensity;
     }
     if (
@@ -663,7 +697,10 @@ class LabEscapeGame {
     this.currentLevel = 1;
     this.levelsCleared = 0;
     this.totalRunTimeMs = 0;
-    this.launchAuthoritativeLevel(1);
+    // BLINK from the sky-sphere hub into the awakening sector
+    this.startBlink(() => {
+      this.launchAuthoritativeLevel(1);
+    });
   }
 
   private launchAuthoritativeLevel(level: number): void {
@@ -682,16 +719,23 @@ class LabEscapeGame {
   private returnToMenuForTeamEntry(): void {
     this.sound.stopAmbientDrone();
     this.sound.stopRelaxingEscapeMusic();
+    this.tvNetwork?.disposeSpeech();
+    this.storyCinematic.skip();
     this.input.releasePointerLock();
     this.input.allowPointerLock = false;
     this.input.allowGameplayLook = false;
     this.ui.hud.classList.add('hidden');
     this.ui.terrorVignette.style.opacity = '0';
-    this.phase = 'menu';
     this.editingField = null;
-    this.vrUi.group.visible = true;
-    this.vrUiNeedsReposition = true;
-    this.syncMobileVisibility();
+    this.vrUi.setScreen('main');
+
+    // BLINK back to the sky-sphere hub UI
+    this.startBlink(() => {
+      this.phase = 'menu';
+      this.vrUi.group.visible = true;
+      this.vrUiNeedsReposition = true;
+      this.syncMobileVisibility();
+    });
 
     if (this.mode === 'coop-peer' && this.peerRoom.role === 'host') {
       this.peerRoom.send({ type: 'return-menu' });
@@ -740,16 +784,35 @@ class LabEscapeGame {
       this.scene.remove(this.scene.children[0]);
     }
 
-    this.scene.background = new THREE.Color(0x030609);
+    this.scene.background = new THREE.Color(this.theme.backgroundColor);
     this.scene.fog = new THREE.FogExp2(
-      0x04070b,
+      this.theme.fogColor,
       this.getBrightnessConfig().fogDensity
     );
 
-    this.layout = generateLabLayout(level, seed);
+    this.layout = generateLabLayout(
+      level,
+      seed,
+      this.theme.roomLabels,
+      this.theme.podRoomLabel
+    );
     const isSolo = this.mode === 'solo';
-    this.world = buildLabWorld(this.layout, isSolo);
+    this.world = buildLabWorld(this.layout, isSolo, this.theme);
     this.scene.add(this.world.root);
+
+    // ---- STORY MODE: memory-trigger TV network mounted inside the world ----
+    this.tvNetwork = buildTvNetwork(
+      this.layout,
+      this.theme,
+      this.layout.seed,
+      this.memoryTotal,
+      {
+        staticBlip: (volume) => this.sound.playTvStatic(volume),
+        memoryChime: () => this.sound.playMemoryChime(),
+      }
+    );
+    this.world.root.add(this.tvNetwork.group);
+    this.lastMemoryCount = -1;
 
     this.harbor = buildEscapeHarbor(
       this.layout.exitPosition,
@@ -799,33 +862,16 @@ class LabEscapeGame {
       this.players.push(p2);
     }
 
-    // Minimalist Pitch-Black VR Void Floor Ring (active in VR UI screens)
-    this.vrVoidGroup = new THREE.Group();
-    const voidRingOuter = new THREE.Mesh(
-      new THREE.RingGeometry(1.18, 1.24, 48),
-      new THREE.MeshBasicMaterial({
-        color: 0x39e5c6,
-        side: THREE.DoubleSide,
-        transparent: true,
-        opacity: 0.35,
-      })
+    // ---- SKY-SPHERE UI HUB objects (persist across level rebuilds) ----
+    this.scene.add(this.hub.group);
+    this.scene.add(this.headingPlate.mesh);
+    this.scene.add(this.storyCinematic.mesh);
+    this.headingPlate.draw(
+      'NIGERO',
+      `${this.theme.name} // ${this.theme.tagline}`,
+      `#${this.theme.cryoGlow.toString(16).padStart(6, '0')}`
     );
-    voidRingOuter.rotation.x = -Math.PI / 2;
-    voidRingOuter.position.y = 0.02;
-    const voidRingInner = new THREE.Mesh(
-      new THREE.RingGeometry(0.45, 0.48, 36),
-      new THREE.MeshBasicMaterial({
-        color: 0x39e5c6,
-        side: THREE.DoubleSide,
-        transparent: true,
-        opacity: 0.2,
-      })
-    );
-    voidRingInner.rotation.x = -Math.PI / 2;
-    voidRingInner.position.y = 0.02;
-    this.vrVoidGroup.add(voidRingOuter, voidRingInner);
-    this.vrVoidGroup.visible = false;
-    this.scene.add(this.vrVoidGroup);
+    this.hub.setAccent(this.theme.cryoGlow);
 
     // Unified 3D Spatial UI lives in the scene for BOTH WebXR & Non-VR
     this.scene.add(this.vrUi.group);
@@ -846,10 +892,12 @@ class LabEscapeGame {
   private startLevel(level: number, seed?: number, localIdx = 0): void {
     this.sound.stopRelaxingEscapeMusic();
     this.vrUi.group.visible = false;
+    this.vrUi.setScreen('main');
     this.editingField = null;
     this.input.allowGameplayLook = !this.inXr;
     this.input.allowPointerLock = !this.mobileUi && !this.inXr;
     this.ui.hud.classList.toggle('hidden', this.inXr);
+    this.currentSeed = seed ?? 1;
     this.buildSceneEntities(level, seed, localIdx);
 
     this.hasKey = false;
@@ -878,10 +926,17 @@ class LabEscapeGame {
     this.sound.unlock();
     this.sound.resetMusicEncounterState();
     this.sound.startAmbientDrone();
-    this.showToast(
-      `SECTOR ${String(level).padStart(2, '0')} — FIND THE BIO-KEY & ESCAPE BEFORE 08:00`,
-      4.0
-    );
+    this.sound.playPodWake();
+
+    // STORY MODE: awakening beats play as memory flashes; the objective
+    // briefing waits until the cinematic finishes (or is skipped).
+    const accent = `#${this.theme.cryoGlow.toString(16).padStart(6, '0')}`;
+    this.storyCinematic.start(INTRO_BEATS, accent, () => {
+      this.showToast(
+        `SECTOR ${String(level).padStart(2, '0')} — FIND THE BIO-KEY & ESCAPE BEFORE 08:00`,
+        4.0
+      );
+    });
   }
 
   private setupHudLayout(): void {
@@ -892,6 +947,8 @@ class LabEscapeGame {
     this.ui.objKeyText.textContent = 'SEARCH SHELVES FOR BIO-KEY';
     this.ui.objExit.classList.remove('done');
     this.ui.objExitText.textContent = 'EXIT DOOR: UNDISCOVERED';
+    this.ui.objMemory.classList.remove('done');
+    this.ui.objMemoryText.textContent = `MEMORY FRAGMENTS: 0/${this.memoryTotal}`;
     this.ui.objMonsterEnraged.classList.add('hidden');
     this.ui.terrorVignette.style.opacity = '0';
 
@@ -928,6 +985,74 @@ class LabEscapeGame {
     this.ui.touchRightStickZone.classList.toggle('hidden', !playing);
   }
 
+  /** Drives the memory-trigger TV network + keeps the HUD fragment counter in sync. */
+  private updateTvNetwork(dt: number, nowMs: number): void {
+    if (!this.tvNetwork) return;
+    const localP = this.players[this.localPlayerIndex];
+    if (!localP) return;
+    this.tvNetwork.update(dt, nowMs, { x: localP.x, z: localP.z });
+
+    const count = this.tvNetwork.collectedCount;
+    if (count !== this.lastMemoryCount) {
+      const first = this.lastMemoryCount < 0;
+      this.lastMemoryCount = count;
+      this.ui.objMemoryText.textContent = `MEMORY FRAGMENTS: ${count}/${this.memoryTotal}`;
+      if (count > 0) {
+        this.ui.objMemory.classList.add('done');
+      }
+      if (!first) {
+        if (count >= this.memoryTotal) {
+          this.broadcastToast(FINAL_REVELATION, 6.0);
+        } else {
+          this.broadcastToast(
+            `MEMORY FRAGMENT RECOVERED — ${count}/${this.memoryTotal}. The facility remembers you.`,
+            3.2
+          );
+        }
+      }
+    }
+  }
+
+  /** Blink (quick black-out) then run a spatial swap — hub <-> sector transitions. */
+  private startBlink(action: () => void): void {
+    this.pendingBlink = action;
+    this.fadeTarget = 1.0;
+    this.fadeHoldTimer = 0;
+  }
+
+  /**
+   * LOCATION SETTING: cycles the facility sector. Gameplay & layout logic are
+   * untouched — the entire scene re-skins procedurally (textures, shaders,
+   * lighting, room meanings, prop families) and the sector re-renders.
+   */
+  private applyLocationChange(): void {
+    this.themeId = cycleThemeId(this.themeId);
+    saveThemeId(this.themeId);
+    this.theme = getThemeById(this.themeId);
+    this.sound.playLocationShift();
+
+    const wasMidRun = this.phase !== 'menu';
+    const level = this.currentLevel;
+    const seed = this.currentSeed;
+    const localIdx = this.localPlayerIndex;
+
+    this.startBlink(() => {
+      if (wasMidRun) {
+        // Re-render the active sector with the new theme (fresh sector state)
+        this.startLevel(level, seed, localIdx);
+      } else {
+        this.buildSceneEntities(1, undefined, localIdx);
+        this.vrUiNeedsReposition = true;
+        this.vrUi.render(this.phase, this.buildSpatialUiState());
+      }
+      this.applyBrightnessSetting();
+      this.showToast(
+        `LOCATION SHIFTED — ${this.theme.name} // ${this.theme.tagline}`,
+        3.4
+      );
+    });
+  }
+
   private showToast(msg: string, duration = 3.2): void {
     this.ui.toast.textContent = msg;
     this.ui.toast.classList.remove('hidden');
@@ -940,8 +1065,11 @@ class LabEscapeGame {
     const isSplit =
       this.mode === 'coop-split' && !this.inXr && !this.isUiPhase();
     const aspect = isSplit ? w / 2 / h : w / h;
+    // Portrait phones get a wider vertical FOV so FP hands & UI stay framed
+    const fov = aspect < 0.7 ? 88 : aspect < 1.1 ? 80 : 72;
     for (const p of this.players) {
       p.camera.aspect = aspect;
+      p.camera.fov = fov;
       p.camera.updateProjectionMatrix();
     }
   }
@@ -1200,6 +1328,10 @@ class LabEscapeGame {
       goTitle: this.lastGoTitle,
       goReason: this.lastGoReason,
       leaderboard: loadLeaderboard(),
+      locationName: this.theme.name,
+      locationTagline: this.theme.tagline,
+      memoryCount: this.tvNetwork?.collectedCount ?? 0,
+      memoryTotal: this.memoryTotal,
     };
   }
 
@@ -1221,12 +1353,20 @@ class LabEscapeGame {
     if (this.fadeHoldTimer > 0) {
       this.fadeHoldTimer = Math.max(0, this.fadeHoldTimer - dt);
     } else if (this.fadeOpacity !== this.fadeTarget) {
-      const rate = this.fadeTarget > this.fadeOpacity ? 2.6 : 1.35;
+      const rate = this.fadeTarget > this.fadeOpacity ? 3.4 : 1.5;
       if (this.fadeTarget > this.fadeOpacity) {
         this.fadeOpacity = Math.min(this.fadeTarget, this.fadeOpacity + dt * rate);
       } else {
         this.fadeOpacity = Math.max(this.fadeTarget, this.fadeOpacity - dt * rate);
       }
+    }
+    // BLINK TRANSITION: at full black, swap space (hub <-> sector) then fade in
+    if (this.pendingBlink && this.fadeOpacity >= 0.99) {
+      const action = this.pendingBlink;
+      this.pendingBlink = null;
+      action();
+      this.fadeHoldTimer = 0.06;
+      this.fadeTarget = 0.0;
     }
     if (this.pendingEscapeReveal && this.fadeOpacity >= 0.99) {
       this.beginEscapeHarborSequence();
@@ -1236,6 +1376,26 @@ class LabEscapeGame {
     }
     for (const p of this.players) {
       p.setFadeOpacity(this.fadeOpacity);
+    }
+
+    // ---- STORY CINEMATIC: memory-loss awakening beats (all modes) ----
+    if (this.storyCinematic.isActive) {
+      this.storyCinematic.update(dt);
+      const cineP = this.players[this.localPlayerIndex];
+      if (cineP) {
+        cineP.camera.updateWorldMatrix(true, false);
+        const camPos = new THREE.Vector3().setFromMatrixPosition(
+          cineP.camera.matrixWorld
+        );
+        const fwd = new THREE.Vector3(0, 0, -1)
+          .applyQuaternion(cineP.camera.getWorldQuaternion(new THREE.Quaternion()))
+          .normalize();
+        this.storyCinematic.mesh.position
+          .copy(camPos)
+          .addScaledVector(fwd, 1.5);
+        this.storyCinematic.mesh.position.y -= 0.42;
+        this.storyCinematic.mesh.lookAt(camPos);
+      }
     }
 
     let vrSnap: ReturnType<VrHandsController['poll']> | null = null;
@@ -1259,6 +1419,19 @@ class LabEscapeGame {
 
     if (this.isUiPhase()) {
       const localP = this.players[this.localPlayerIndex];
+
+      // ---- SKY-SPHERE HUB: the world dissolves into the star-field deck ----
+      this.hub.setVisible(true);
+      this.headingPlate.setVisible(true);
+      if (this.world) this.world.root.visible = false;
+      if (this.monster) {
+        this.monster.group.visible = false;
+        this.monster.fovMesh.visible = false;
+      }
+      if (this.harbor) this.harbor.root.visible = false;
+      this.scene.background = new THREE.Color(0x000000);
+      this.scene.fog = null;
+
       if (localP) {
         if (vrSnap) {
           localP.yaw += vrSnap.turnDeltaYaw;
@@ -1268,33 +1441,16 @@ class LabEscapeGame {
           localP.fpLeftHand.root.visible = false;
           localP.fpRightHand.root.visible = false;
         }
-        if (!this.inXr || this.vrUiNeedsReposition) {
-          const aspect =
-            window.innerWidth / Math.max(1, window.innerHeight);
-          const halfVertTan = Math.tan(THREE.MathUtils.degToRad(36));
-          const halfHorizTan = halfVertTan * aspect;
-          const fitW = 1.15 / (Math.max(0.18, halfHorizTan) * 0.9);
-          const fitH = 0.72 / (halfVertTan * 0.86);
-          const dist = this.inXr ? 1.9 : Math.max(1.74, fitW, fitH);
-          this.vrUi.setAlwaysOnTop(!this.inXr);
-          this.vrUi.positionInFrontOfCamera(localP.camera, dist, !this.inXr);
+        if (this.vrUiNeedsReposition) {
+          // Anchor the UI + dark heading plate at a fixed spot in the sky sphere
+          this.vrUi.anchorInHub(localP.camera);
+          this.headingPlate.mesh.position
+            .copy(this.vrUi.group.position)
+            .add(new THREE.Vector3(0, 1.28, 0));
+          this.headingPlate.mesh.quaternion.copy(this.vrUi.group.quaternion);
           this.vrUiNeedsReposition = false;
         }
-        this.vrVoidGroup.position.set(localP.x, localP.baseY, localP.z);
-      }
-
-      // Dedicated Black-Screen Void UI Room inside WebXR (prevents world clutter & locks 90 FPS)
-      const useVrVoidRoom = this.inXr;
-      this.vrVoidGroup.visible = useVrVoidRoom;
-      if (this.world) this.world.root.visible = !useVrVoidRoom;
-      if (this.monster) {
-        this.monster.group.visible = !useVrVoidRoom;
-        this.monster.fovMesh.visible = !useVrVoidRoom;
-      }
-      if (useVrVoidRoom) {
-        if (this.harbor) this.harbor.root.visible = false;
-        this.scene.background = new THREE.Color(0x000000);
-        this.scene.fog = null;
+        this.hub.update(dt, nowMs, localP.x, localP.z);
       }
 
       this.vrUi.group.visible = true;
@@ -1302,6 +1458,7 @@ class LabEscapeGame {
       if (this.inXr) this.vrHands.setWatchVisible(false);
 
       this.vrUi.render(this.phase, this.buildSpatialUiState());
+      this.vrUi.update(dt);
 
       if (this.inXr && vrSnap) {
         const hit = this.vrUi.updateRaycast(vrSnap.rayOrigin, vrSnap.rayDirection);
@@ -1310,26 +1467,17 @@ class LabEscapeGame {
           this.handleVrUiButtonClick(hit.hoveredButtonId);
         }
       }
-
-      if (!useVrVoidRoom) {
-        if (this.world) {
-          this.world.animateProps(dt, nowMs);
-          this.updateLightsAndAtmosphere(nowMs);
-        }
-        if (this.harbor?.root.visible) {
-          this.harbor.update(dt, nowMs, false);
-        }
-      }
     } else if (this.phase === 'waking') {
-      this.vrVoidGroup.visible = false;
+      this.hub.setVisible(false);
+      this.headingPlate.setVisible(false);
       if (this.world) this.world.root.visible = true;
       if (this.monster) {
         this.monster.group.visible = true;
         this.monster.fovMesh.visible = true;
       }
-      this.scene.background = new THREE.Color(0x030609);
+      this.scene.background = new THREE.Color(this.theme.backgroundColor);
       this.scene.fog = new THREE.FogExp2(
-        0x04070b,
+        this.theme.fogColor,
         this.getBrightnessConfig().fogDensity
       );
 
@@ -1348,20 +1496,22 @@ class LabEscapeGame {
       }
       this.world.animateProps(dt, nowMs);
       this.updateLightsAndAtmosphere(nowMs);
+      this.updateTvNetwork(dt, nowMs);
       if (this.wakeTimer <= 0) {
         this.phase = 'playing';
       }
     } else if (this.phase === 'playing' || this.phase === 'escaping') {
-      this.vrVoidGroup.visible = false;
+      this.hub.setVisible(false);
+      this.headingPlate.setVisible(false);
       if (this.world) this.world.root.visible = true;
       if (this.monster) {
         this.monster.group.visible = true;
         this.monster.fovMesh.visible = true;
       }
       if (this.phase === 'playing') {
-        this.scene.background = new THREE.Color(0x030609);
+        this.scene.background = new THREE.Color(this.theme.backgroundColor);
         this.scene.fog = new THREE.FogExp2(
-          0x04070b,
+          this.theme.fogColor,
           this.getBrightnessConfig().fogDensity
         );
       }
@@ -1371,6 +1521,7 @@ class LabEscapeGame {
         this.vrHands.updateLaserFeedback(null);
       }
       this.world.animateProps(dt, nowMs);
+      this.updateTvNetwork(dt, nowMs);
 
       if (this.phase === 'escaping' && !this.pendingEscapeReveal) {
         this.harbor.root.visible = true;
@@ -1470,6 +1621,16 @@ class LabEscapeGame {
       this.cycleTurnMode();
     } else if (btnId === 'ui-cycle-brightness') {
       this.cycleBrightness();
+    } else if (btnId === 'ui-cycle-location') {
+      this.applyLocationChange();
+    } else if (btnId === 'ui-tutorial') {
+      this.vrUi.setScreen('tutorial');
+      this.vrUiNeedsReposition = true;
+      this.vrUi.render(this.phase, this.buildSpatialUiState());
+    } else if (btnId === 'ui-tutorial-back') {
+      this.vrUi.setScreen('main');
+      this.vrUiNeedsReposition = true;
+      this.vrUi.render(this.phase, this.buildSpatialUiState());
     } else if (btnId === 'ui-toggle-mobile') {
       this.mobileUserOverridden = true;
       this.mobileUi = !this.mobileUi;
@@ -1614,7 +1775,11 @@ class LabEscapeGame {
     }
 
     if (in2.interactJustPressed) {
-      p2.triggerRightHandAction();
+      if (this.storyCinematic.isActive) {
+        this.storyCinematic.skip();
+      } else {
+        p2.triggerRightHandAction();
+      }
     }
     if (in2.watchJustPressed) p2.watchRaised = !p2.watchRaised;
 
@@ -2065,6 +2230,11 @@ class LabEscapeGame {
     input: PlayerInputState,
     dt: number
   ): void {
+    // Any interact press during the awakening cinematic skips ahead
+    if (this.storyCinematic.isActive && input.interactJustPressed) {
+      this.storyCinematic.skip();
+      return;
+    }
     if (input.watchJustPressed) {
       p.watchRaised = !p.watchRaised;
     }
@@ -2248,6 +2418,19 @@ class LabEscapeGame {
       return;
     }
 
+    // STORY MODE: archive TVs are memory triggers — interact replays/recovers
+    if (this.tvNetwork && this.phase === 'playing') {
+      const tv = this.tvNetwork.nearestTv({ x: p.x, z: p.z }, 3.0);
+      if (tv) {
+        const newly = this.tvNetwork.interact(tv);
+        this.sound.playTvStatic(0.55);
+        if (!newly) {
+          this.showToast('REPLAYING VOICE LOG...', 1.6);
+        }
+        return;
+      }
+    }
+
     const tappedId =
       p.index === this.localPlayerIndex ? this.mobileTappedTargetId : null;
     if (p.index === this.localPlayerIndex) {
@@ -2409,6 +2592,7 @@ class LabEscapeGame {
     const localP = this.players[this.localPlayerIndex];
     const refX = localP?.x ?? 9;
     const refZ = localP?.z ?? 9;
+    const tubeCol = new THREE.Color(this.theme.lightTubeColor);
 
     const scored: { lf: LightVisual; flicker: number; distP: number }[] = [];
 
@@ -2427,7 +2611,11 @@ class LabEscapeGame {
       if (this.monster.enraged && this.phase === 'playing') {
         lf.tubeMat.color.setRGB(1.0 * flicker, 0.48 * flicker, 0.48 * flicker);
       } else {
-        lf.tubeMat.color.setRGB(0.62 * flicker, 0.92 * flicker, 1.0 * flicker);
+        lf.tubeMat.color.setRGB(
+          tubeCol.r * flicker,
+          tubeCol.g * flicker,
+          tubeCol.b * flicker
+        );
       }
 
       scored.push({
@@ -2644,17 +2832,21 @@ class LabEscapeGame {
   }
 
   private showLevelCompleteModal(levelMs: number): void {
-    this.phase = 'level-complete';
     this.lastLevelMs = levelMs;
-    this.vrUiNeedsReposition = true;
     this.input.allowGameplayLook = false;
     this.input.allowPointerLock = false;
     this.input.releasePointerLock();
     this.sound.stopAmbientDrone();
     this.ui.hud.classList.add('hidden');
     this.ui.terrorVignette.style.opacity = '0';
-    this.vrUi.group.visible = true;
-    this.syncMobileVisibility();
+
+    // BLINK from the escape back to the sky-sphere hub end card
+    this.startBlink(() => {
+      this.phase = 'level-complete';
+      this.vrUi.group.visible = true;
+      this.vrUiNeedsReposition = true;
+      this.syncMobileVisibility();
+    });
 
     recordTeamEscape(
       this.teamName,
@@ -2673,10 +2865,8 @@ class LabEscapeGame {
   }
 
   private showGameOverModal(title: string, reason: string): void {
-    this.phase = 'game-over';
     this.lastGoTitle = title;
     this.lastGoReason = reason;
-    this.vrUiNeedsReposition = true;
     this.input.allowGameplayLook = false;
     this.input.allowPointerLock = false;
     this.input.releasePointerLock();
@@ -2684,9 +2874,15 @@ class LabEscapeGame {
     this.sound.stopRelaxingEscapeMusic();
     this.ui.hud.classList.add('hidden');
     this.ui.terrorVignette.style.opacity = '0';
-    this.vrUi.group.visible = true;
-    this.updateCameraAspects();
-    this.syncMobileVisibility();
+
+    // BLINK back to the sky-sphere hub game-over card
+    this.startBlink(() => {
+      this.phase = 'game-over';
+      this.vrUi.group.visible = true;
+      this.vrUiNeedsReposition = true;
+      this.updateCameraAspects();
+      this.syncMobileVisibility();
+    });
   }
 
   private renderFrame(): void {

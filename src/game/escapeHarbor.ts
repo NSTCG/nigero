@@ -500,7 +500,9 @@ export function buildEscapeHarbor(
   const holeMinZ = Math.max(0, Math.min(...corners.map((c) => c.z)));
   const holeMaxZ = Math.min(worldSize, Math.max(...corners.map((c) => c.z)));
 
-  const slabHeight = 0.34;
+  // Thin deck slab: bottom face sits 16cm ABOVE the lab ceiling plane (3.9) so the
+  // two surfaces can never z-fight when looking up the escape stairwell near the dock.
+  const slabHeight = 0.19;
   const slabY = HARBOR_TOP_DECK_Y - slabHeight * 0.5;
   const addTopSlab = (x0: number, x1: number, z0: number, z1: number) => {
     const w = x1 - x0;
@@ -519,8 +521,10 @@ export function buildEscapeHarbor(
   addTopSlab(holeMinX, holeMaxX, holeMaxZ, worldSize);
 
   // Outer Concrete Seawall Skirt surrounding all 4 sides of the submersed bunker (down into water)
-  const wallH = HARBOR_TOP_DECK_Y + 0.6;
-  const wallY = HARBOR_TOP_DECK_Y - wallH * 0.5;
+  // Skirt top stops 2.5cm below the deck top face (was exactly coplanar -> z-fight at dock edge)
+  const skirtTop = HARBOR_TOP_DECK_Y - 0.025;
+  const wallH = skirtTop + 0.6;
+  const wallY = skirtTop - wallH * 0.5;
   const skirtThickness = 0.55;
   const northSkirt = new THREE.Mesh(
     new THREE.BoxGeometry(worldSize + 0.6, wallH, skirtThickness),
@@ -580,7 +584,8 @@ export function buildEscapeHarbor(
       new THREE.BoxGeometry(2.72, 0.028, 0.035),
       stepGlowMat
     );
-    nosing.position.set(0, sy + stepRise * 0.45, sz + stepDepth * 0.48);
+    // Nosing strip sits 8mm PROUD of the tread top face (was ~coplanar -> z-fight on stairs)
+    nosing.position.set(0, sy + stepRise * 0.5 + 0.008, sz + stepDepth * 0.48);
     harborLocal.add(nosing);
   }
 
@@ -636,8 +641,9 @@ export function buildEscapeHarbor(
     roughness: 0.5,
   });
   for (const leaf of [leftHatchLeaf, rightHatchLeaf]) {
+    // Trim depth extended 3cm beyond the leaf so front/back faces are NOT coplanar
     const trim = new THREE.Mesh(
-      new THREE.BoxGeometry(0.09, 0.25, hatchLength),
+      new THREE.BoxGeometry(0.09, 0.25, hatchLength + 0.03),
       steelTrimMat
     );
     leaf.add(trim);

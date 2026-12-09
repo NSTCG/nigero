@@ -603,4 +603,26 @@ export class SoundEngine {
       this.playTone(622.25, 587.33, 1.3, 'sawtooth', 0.028, true);
     }
   }
+
+  // ---- STORY MODE SFX: TV voice logs, memory recovery, location shifts ----
+
+  /** CRT static burst when an archive TV powers on / advances a fragment. */
+  playTvStatic(volume = 0.4): void {
+    this.playNoiseBurst(0.1, 'bandpass', 1400, 320, 1.4, 0.16 * volume);
+    this.playTone(932.33, 659.25, 0.07, 'square', 0.05 * volume);
+  }
+
+  /** Warm ascending chime when a memory fragment is fully recovered. */
+  playMemoryChime(): void {
+    this.playTone(587.33, 587.33, 0.16, 'sine', 0.18, true); // D5
+    setTimeout(() => this.playTone(880.0, 880.0, 0.2, 'sine', 0.18, true), 130); // A5
+    setTimeout(() => this.playTone(1174.66, 1174.66, 0.3, 'sine', 0.16, true), 260); // D6
+  }
+
+  /** Deep whoosh + rising shimmer when the facility LOCATION re-renders. */
+  playLocationShift(): void {
+    this.playNoiseBurst(0.55, 'lowpass', 900, 110, 0.9, 0.22, true);
+    this.playTone(146.83, 293.66, 0.6, 'sawtooth', 0.08, true); // D3 -> D4
+    setTimeout(() => this.playTone(440.0, 587.33, 0.4, 'triangle', 0.1, true), 220);
+  }
 }

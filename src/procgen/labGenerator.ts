@@ -66,11 +66,19 @@ function getAdjacentWalls(
 /**
  * Generates a compact, braided procedural bio-lab level guaranteed to be solvable
  * well under the 8-minute time constraint across infinite levels at consistent difficulty.
+ * `labels` optionally overrides the room-name set (LOCATION themes re-mean the props).
  */
-export function generateLabLayout(level: number, seed?: number): LabLayout {
+export function generateLabLayout(
+  level: number,
+  seed?: number,
+  labels?: string[],
+  podRoomLabel = 'CRYO POD BAY'
+): LabLayout {
   const actualSeed =
     seed ?? ((Date.now() ^ Math.imul(level + 1, 2654435761)) >>> 0);
   const rng = createRng(actualSeed);
+  const roomLabelPool =
+    labels && labels.length >= 4 ? labels : LAB_ROOM_LABELS;
 
   const gridSize = 11; // 11x11 grid => 5x5 inner junctions, 6m cell => 66m x 66m total
   const cellSize = 6.0;
@@ -86,7 +94,7 @@ export function generateLabLayout(level: number, seed?: number): LabLayout {
   const visited = new Set<string>();
   const stack: { cx: number; cz: number }[] = [{ cx: 1, cz: 1 }];
   cells[1][1] = 'pod-room';
-  roomNames[1][1] = 'CRYO POD BAY';
+  roomNames[1][1] = podRoomLabel;
   visited.add('1,1');
 
   const stepDirs = [
@@ -221,13 +229,13 @@ export function generateLabLayout(level: number, seed?: number): LabLayout {
   };
 
   // 5. Designate themed Lab Rooms on odd nodes (excluding start and exit)
-  let labelIdx = Math.floor(rng() * LAB_ROOM_LABELS.length);
+  let labelIdx = Math.floor(rng() * roomLabelPool.length);
   for (const c of walkableCells) {
     if (c.cx === 1 && c.cz === 1) continue;
     if (c.cx === exitCell.cx && c.cz === exitCell.cz) continue;
     if (c.cx % 2 === 1 && c.cz % 2 === 1 && rng() < 0.72) {
       cells[c.cz][c.cx] = 'lab-room';
-      roomNames[c.cz][c.cx] = LAB_ROOM_LABELS[labelIdx % LAB_ROOM_LABELS.length];
+      roomNames[c.cz][c.cx] = roomLabelPool[labelIdx % roomLabelPool.length];
       labelIdx++;
     }
   }

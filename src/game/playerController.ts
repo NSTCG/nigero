@@ -538,11 +538,23 @@ export class PlayerAvatar {
           ((this.watchRaised ? 1 : 0) - this.fpWatchLerp) *
           Math.min(1, dt * 10);
 
+        // PORTRAIT-SAFE HAND FRAMING: narrow phone aspect ratios pull the
+        // hands inward & closer so they stay inside the horizontal frustum
+        // (was: hands completely off-screen on iPhone portrait).
+        const aspectK = THREE.MathUtils.clamp(
+          (this.camera.aspect - 0.5) / 1.1,
+          0,
+          1
+        );
+        const handSpreadX = THREE.MathUtils.lerp(0.115, 0.23, aspectK);
+        const handBaseY = THREE.MathUtils.lerp(-0.3, -0.23, aspectK);
+        const handBaseZ = THREE.MathUtils.lerp(-0.29, -0.34, aspectK);
+
         // Left hand points naturally inward-forward at lower-left, sweeping up squarely toward eye when checking Watch
         this.fpLeftHand.root.position.set(
-          THREE.MathUtils.lerp(-0.23, -0.1, this.fpWatchLerp) + swayX,
-          THREE.MathUtils.lerp(-0.23, -0.095, this.fpWatchLerp) - swayY,
-          THREE.MathUtils.lerp(-0.34, -0.27, this.fpWatchLerp)
+          THREE.MathUtils.lerp(-handSpreadX, -0.1, this.fpWatchLerp) + swayX,
+          THREE.MathUtils.lerp(handBaseY, -0.095, this.fpWatchLerp) - swayY,
+          THREE.MathUtils.lerp(handBaseZ, -0.27, this.fpWatchLerp)
         );
         this.fpLeftHand.root.rotation.set(
           THREE.MathUtils.lerp(0.18, 0.68, this.fpWatchLerp),
@@ -575,9 +587,9 @@ export class PlayerAvatar {
           ? 0.68
           : Math.max(this.fpTriggerAnim, interactHeld ? 0.52 : 0);
         this.fpRightHand.root.position.set(
-          0.24 - swayX - reach * 0.06,
-          -0.24 - swayY + reach * 0.05,
-          -0.35 - reach * 0.11
+          handSpreadX + 0.01 - swayX - reach * 0.06,
+          handBaseY - 0.01 - swayY + reach * 0.05,
+          handBaseZ - 0.01 - reach * 0.11
         );
         this.fpRightHand.root.rotation.set(
           0.16 + reach * 0.18,

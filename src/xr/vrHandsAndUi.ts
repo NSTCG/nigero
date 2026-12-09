@@ -13,11 +13,11 @@ export type TurnMode = 'smooth' | 'snap' | 'off';
 export interface VrActionButton {
   id: string;
   label: string;
-  x: number; // 0..1024
-  y: number; // 0..640
+  x: number; // 0..1024 design grid
+  y: number; // 0..640 design grid
   w: number;
   h: number;
-  variant?: 'primary' | 'secondary' | 'danger' | 'active';
+  variant?: 'primary' | 'secondary' | 'danger' | 'active' | 'ghost';
 }
 
 export interface VrInputSnapshot {
@@ -280,9 +280,12 @@ export class VrHandsController {
 }
 
 // ============================================================================
-// UNIFIED 3D SPATIAL UI (Used in BOTH WebXR AND Non-VR PC/Mobile!)
-// Includes Main Lobby, 2P Online Room Multiplayer, 3D On-Screen Keyboard,
-// Pause Menu, Game Over, and "NEXT CHAPTER AWAITS" End Card!
+// UNIFIED 3D SPATIAL UI — TRUE 3D BUTTONS THAT POP FORWARD ON SELECTION
+// ---------------------------------------------------------------------------
+// Renders inside the sky-sphere hub (see hubEnvironment.ts) for BOTH WebXR and
+// non-VR PC/Mobile. Every button is its own mesh with a canvas face; hovering
+// pops it toward the viewer with a glow. Modern, minimal, diegetic.
+// Screens: Lobby / Pause / Level Complete / Game Over / Tutorial / Keyboard.
 // ============================================================================
 
 export type SpatialPhase = GamePhase | 'escaping';
@@ -309,6 +312,10 @@ export interface SpatialUiState {
   goTitle: string;
   goReason: string;
   leaderboard: LeaderboardEntry[];
+  locationName: string;
+  locationTagline: string;
+  memoryCount: number;
+  memoryTotal: number;
 }
 
 const KEY_ROWS = [
@@ -318,17 +325,315 @@ const KEY_ROWS = [
   ['Z', 'X', 'C', 'V', 'B', 'N', 'M', 'SPACE', 'BACK', 'DONE'],
 ];
 
+/** Design grid -> world scale (panel is 2.5m wide). */
+const UI_SCALE = 2.5 / 1024;
+const PANEL_W = 1024 * UI_SCALE;
+const PANEL_H = 640 * UI_SCALE;
+
+interface UiButtonMesh {
+  def: VrActionButton;
+  mesh: THREE.Mesh;
+  canvas: HTMLCanvasElement;
+  ctx: CanvasRenderingContext2D;
+  texture: THREE.CanvasTexture;
+  baseZ: number;
+  pop: number;
+  targetPop: number;
+  hoverDrawn: boolean;
+}
+
+function roundRectPath(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+): void {
+  const rr = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + rr, y);
+  ctx.lineTo(x + w - rr, y);
+  ctx.arcTo(x + w, y, x + w, y + rr, rr);
+  ctx.lineTo(x + w, y + h - rr);
+  ctx.arcTo(x + w, y + h, x + w - rr, y + h, rr);
+  ctx.lineTo(x + rr, y + h);
+  ctx.arcTo(x, y + h, x, y + h - rr, rr);
+  ctx.lineTo(x, y + rr);
+  ctx.arcTo(x, y, x + rr, y, rr);
+  ctx.closePath();
+}
+
+/**
+ * Live-animated 6DOF controller demonstration for the VR tutorial card.
+ * Cycles through input-profile actions: move stick, snap-turn stick,
+ * trigger pull (with laser), and menu button press.
+ */
+export class VrControllerDemo {
+  public readonly group = new THREE.Group();
+  private readonly ctrl = new THREE.Group();
+  private readonly stick = new THREE.Group();
+  private readonly trigger: THREE.Mesh;
+  private readonly btnB: THREE.Mesh;
+  private readonly btnA: THREE.Mesh;
+  private readonly ringMat: THREE.MeshStandardMaterial;
+  private readonly laser: THREE.Line;
+  private readonly laserDot: THREE.Mesh;
+  private readonly captionCanvas: HTMLCanvasElement;
+  private readonly captionCtx: CanvasRenderingContext2D;
+  private readonly captionTex: THREE.CanvasTexture;
+  private captionText = '';
+  private t = 0;
+
+  private static readonly PHASES = [
+    { caption: 'LEFT STICK — WALK & STRAFE', dur: 3.4 },
+    { caption: 'RIGHT STICK — SNAP / SMOOTH TURN', dur: 3.4 },
+    { caption: 'TRIGGER — INTERACT, GRAB & SELECT', dur: 3.4 },
+    { caption: 'B / Y BUTTON — OPEN MENU & PAUSE', dur: 3.4 },
+  ];
+
+  constructor() {
+    const plastic = new THREE.MeshStandardMaterial({
+      color: 0x2a3138,
+      metalness:0.25,
+      roughness: 0.55,
+    });
+    const plasticLight = new THREE.MeshStandardMaterial({
+      color: 0x3d464f,
+      metalness: 0.3,
+      roughness: 0.45,
+    });
+    this.ringMat = new THREE.MeshStandardMaterial({
+      color: 0x1a2128,
+      metalness: 0.4,
+      roughness: 0.4,
+      emissive: 0x39e5c6,
+      emissiveIntensity: 0.55,
+    });
+
+    // Grip (capsule)
+    const grip = new THREE.Mesh(
+      new THREE.CapsuleGeometry(0.026, 0.085, 6, 14),
+      plastic
+    );
+    grip.rotation.x = 0.42;
+    grip.position.set(0, -0.055, 0.012);
+    this.ctrl.add(grip);
+
+    // Head
+    const head = new THREE.Mesh(
+      new THREE.BoxGeometry(0.085, 0.03, 0.062),
+      plasticLight
+    );
+    head.position.set(0, 0.012, -0.012);
+    this.ctrl.add(head);
+
+    // Tracking ring
+    const ring = new THREE.Mesh(
+      new THREE.TorusGeometry(0.056, 0.0075, 10, 30),
+      this.ringMat
+    );
+    ring.position.set(0, 0.005, -0.01);
+    ring.rotation.x = 1.25;
+    this.ctrl.add(ring);
+
+    // Thumbstick
+    const stickBase = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.014, 0.016, 0.008, 14),
+      plastic
+    );
+    stickBase.position.set(-0.022, 0.03, -0.012);
+    this.ctrl.add(stickBase);
+    const stickShaft = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.005, 0.006, 0.016, 10),
+      plasticLight
+    );
+    stickShaft.position.y = 0.008;
+    this.stick.add(stickShaft);
+    const stickCap = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.011, 0.01, 0.006, 14),
+      new THREE.MeshStandardMaterial({
+        color: 0x11161a,
+        metalness: 0.2,
+        roughness: 0.7,
+      })
+    );
+    stickCap.position.y = 0.018;
+    this.stick.add(stickCap);
+    this.stick.position.set(-0.022, 0.034, -0.012);
+    this.ctrl.add(this.stick);
+
+    // Trigger (front underside)
+    this.trigger = new THREE.Mesh(
+      new THREE.BoxGeometry(0.02, 0.026, 0.01),
+      plasticLight
+    );
+    this.trigger.position.set(0.024, -0.004, -0.042);
+    this.ctrl.add(this.trigger);
+
+    // A / B buttons
+    const btnMat = new THREE.MeshStandardMaterial({
+      color: 0x39e5c6,
+      emissive: 0x1a8f7a,
+      emissiveIntensity: 0.7,
+      roughness: 0.35,
+    });
+    this.btnA = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.007, 0.007, 0.006, 12),
+      btnMat
+    );
+    this.btnA.position.set(0.014, 0.03, 0.006);
+    this.ctrl.add(this.btnA);
+    this.btnB = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.007, 0.007, 0.006, 12),
+      btnMat.clone()
+    );
+    this.btnB.position.set(0.034, 0.03, -0.006);
+    this.ctrl.add(this.btnB);
+
+    // Laser pointer for trigger demo
+    const laserGeo = new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(0, 0, 0),
+      new THREE.Vector3(0, 0, -0.5),
+    ]);
+    this.laser = new THREE.Line(
+      laserGeo,
+      new THREE.LineBasicMaterial({
+        color: 0x39e5c6,
+        transparent: true,
+        opacity: 0.85,
+      })
+    );
+    this.laser.position.set(0.024, -0.004, -0.05);
+    this.laser.visible = false;
+    this.ctrl.add(this.laser);
+    this.laserDot = new THREE.Mesh(
+      new THREE.SphereGeometry(0.008, 10, 8),
+      new THREE.MeshBasicMaterial({ color: 0x7ffbe8 })
+    );
+    this.laserDot.position.set(0.024, -0.004, -0.55);
+    this.laserDot.visible = false;
+    this.ctrl.add(this.laserDot);
+
+    this.group.add(this.ctrl);
+
+    // Caption plate under the controller
+    this.captionCanvas = document.createElement('canvas');
+    this.captionCanvas.width = 512;
+    this.captionCanvas.height = 88;
+    this.captionCtx = this.captionCanvas.getContext('2d')!;
+    this.captionTex = new THREE.CanvasTexture(this.captionCanvas);
+    this.captionTex.colorSpace = THREE.SRGBColorSpace;
+    const caption = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.62, 0.107),
+      new THREE.MeshBasicMaterial({
+        map: this.captionTex,
+        transparent: true,
+        depthWrite: false,
+      })
+    );
+    caption.position.set(0, -0.19, 0.02);
+    this.group.add(caption);
+
+    this.group.scale.setScalar(1.55);
+  }
+
+  private drawCaption(text: string): void {
+    if (text === this.captionText) return;
+    this.captionText = text;
+    const { captionCtx: ctx, captionCanvas: c } = this;
+    ctx.clearRect(0, 0, c.width, c.height);
+    ctx.fillStyle = 'rgba(6, 12, 18, 0.9)';
+    roundRectPath(ctx, 4, 4, c.width - 8, c.height - 8, 14);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(57, 229, 198, 0.55)';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+    ctx.fillStyle = '#d9f4ee';
+    ctx.font = 'bold 26px "Segoe UI", system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, c.width / 2, c.height / 2 + 1);
+    this.captionTex.needsUpdate = true;
+  }
+
+  public update(dt: number): void {
+    this.t += dt;
+    const total = VrControllerDemo.PHASES.reduce((s, p) => s + p.dur, 0);
+    let tt = this.t % total;
+    let phaseIdx = 0;
+    let pt = 0;
+    for (const p of VrControllerDemo.PHASES) {
+      if (tt <= p.dur) {
+        pt = tt / p.dur;
+        break;
+      }
+      tt -= p.dur;
+      phaseIdx++;
+    }
+    const phase = VrControllerDemo.PHASES[phaseIdx];
+    this.drawCaption(phase.caption);
+
+    // Idle bob
+    this.ctrl.position.y = Math.sin(this.t * 1.6) * 0.008;
+    this.ctrl.rotation.set(0, 0, 0);
+    this.stick.rotation.set(0, 0, 0);
+    this.trigger.rotation.x = 0;
+    this.btnA.position.y = 0.03;
+    this.btnB.position.y = 0.03;
+    this.laser.visible = false;
+    this.laserDot.visible = false;
+    this.ringMat.emissiveIntensity = 0.45 + Math.sin(this.t * 2.2) * 0.15;
+
+    const ease = (x: number) => x * x * (3 - 2 * x);
+
+    if (phaseIdx === 0) {
+      // Move stick: circular walk demo + forward/back sway
+      this.stick.rotation.x = Math.sin(this.t * 3) * 0.4;
+      this.stick.rotation.z = Math.cos(this.t * 3) * 0.4;
+      this.ctrl.position.z = Math.sin(this.t * 1.5) * 0.02;
+    } else if (phaseIdx === 1) {
+      // Snap turn: yaw snap with stick tilt
+      const snap = Math.sin(ease(pt) * Math.PI * 2) * 0.45;
+      this.ctrl.rotation.y = snap;
+      this.stick.rotation.z = Math.sign(snap) * 0.5;
+    } else if (phaseIdx === 2) {
+      // Trigger pull + laser fire
+      const press = Math.max(0, Math.sin(ease(pt) * Math.PI));
+      this.trigger.rotation.x = press * 0.7;
+      this.laser.visible = press > 0.55;
+      this.laserDot.visible = press > 0.55;
+      this.laserDot.scale.setScalar(1 + press * 0.8);
+    } else {
+      // B button press + ring pulse
+      const press = Math.max(0, Math.sin(ease(pt) * Math.PI));
+      this.btnB.position.y = 0.03 - press * 0.004;
+      this.ringMat.emissiveIntensity = 0.45 + press * 1.4;
+    }
+  }
+
+  public setVisible(v: boolean): void {
+    this.group.visible = v;
+  }
+}
+
 export class VrSpatialUi {
   public readonly group = new THREE.Group();
   private readonly panelMesh: THREE.Mesh;
-  private readonly canvas: HTMLCanvasElement;
-  private readonly ctx: CanvasRenderingContext2D;
-  private readonly texture: THREE.CanvasTexture;
+  private readonly backingCanvas: HTMLCanvasElement;
+  private readonly backingCtx: CanvasRenderingContext2D;
+  private readonly backingTex: THREE.CanvasTexture;
   private readonly raycaster = new THREE.Raycaster();
 
   private buttons: VrActionButton[] = [];
+  private buttonMeshes: UiButtonMesh[] = [];
   public hoveredId: string | null = null;
-  private lastDrawKey = '';
+  private lastLayoutKey = '';
+
+  /** Current sub-screen of the spatial UI ('main' follows the game phase). */
+  public screen: 'main' | 'tutorial' = 'main';
+
+  public readonly demo = new VrControllerDemo();
 
   public readonly hudPromptMesh: THREE.Mesh;
   private readonly promptCanvas: HTMLCanvasElement;
@@ -337,23 +642,43 @@ export class VrSpatialUi {
   private lastPromptText = '';
 
   constructor() {
-    this.canvas = document.createElement('canvas');
-    this.canvas.width = 1024;
-    this.canvas.height = 640;
-    this.ctx = this.canvas.getContext('2d')!;
-    this.texture = new THREE.CanvasTexture(this.canvas);
-    this.texture.colorSpace = THREE.SRGBColorSpace;
+    this.backingCanvas = document.createElement('canvas');
+    this.backingCanvas.width = 1024;
+    this.backingCanvas.height = 640;
+    this.backingCtx = this.backingCanvas.getContext('2d')!;
+    this.backingTex = new THREE.CanvasTexture(this.backingCanvas);
+    this.backingTex.colorSpace = THREE.SRGBColorSpace;
 
     this.panelMesh = new THREE.Mesh(
-      new THREE.PlaneGeometry(2.3, 1.44),
+      new THREE.PlaneGeometry(PANEL_W, PANEL_H),
       new THREE.MeshBasicMaterial({
-        map: this.texture,
+        map: this.backingTex,
         transparent: true,
         side: THREE.DoubleSide,
       })
     );
     this.panelMesh.frustumCulled = false;
     this.group.add(this.panelMesh);
+
+    // Soft depth plate behind the panel for a layered "glass slab" look
+    const depthPlate = new THREE.Mesh(
+      new THREE.PlaneGeometry(PANEL_W + 0.14, PANEL_H + 0.14),
+      new THREE.MeshBasicMaterial({
+        color: 0x040a10,
+        transparent: true,
+        opacity: 0.55,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+    );
+    depthPlate.position.z = -0.03;
+    this.group.add(depthPlate);
+
+    // Tutorial controller demo anchored beside the panel
+    this.demo.group.position.set(PANEL_W / 2 + 0.62, 0.1, 0.28);
+    this.demo.group.visible = false;
+    this.group.add(this.demo.group);
+
     this.group.visible = false;
 
     this.promptCanvas = document.createElement('canvas');
@@ -374,6 +699,11 @@ export class VrSpatialUi {
     this.hudPromptMesh.visible = false;
   }
 
+  public setScreen(screen: 'main' | 'tutorial'): void {
+    this.screen = screen;
+    this.lastLayoutKey = '';
+  }
+
   public setAlwaysOnTop(onTop: boolean): void {
     const mat = this.panelMesh.material as THREE.MeshBasicMaterial;
     if (mat.depthTest === !onTop && mat.depthWrite === !onTop) return;
@@ -381,6 +711,32 @@ export class VrSpatialUi {
     mat.depthWrite = !onTop;
     mat.needsUpdate = true;
     this.panelMesh.renderOrder = onTop ? 5000 : 10;
+  }
+
+  /**
+   * Anchor the whole UI rig at a fixed spot in the hub sky — computed from
+   * the camera's current view so the panel + heading are comfortably framed
+   * on any aspect (wide desktop OR narrow phone portrait).
+   */
+  public anchorInHub(camera: THREE.PerspectiveCamera): void {
+    camera.updateWorldMatrix(true, false);
+    const camPos = new THREE.Vector3().setFromMatrixPosition(camera.matrixWorld);
+    const fwd = new THREE.Vector3(0, 0, -1)
+      .applyQuaternion(camera.getWorldQuaternion(new THREE.Quaternion()))
+      .setY(0);
+    if (fwd.lengthSq() < 0.01) fwd.set(0, 0, -1);
+    fwd.normalize();
+
+    const halfV = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+    const halfH = halfV * Math.max(0.2, camera.aspect);
+    const margin = 1.18;
+    const distW = (PANEL_W / 2 + 0.22) / halfH;
+    const distH = (PANEL_H / 2 + 1.05) / halfV;
+    const dist = Math.max(2.0, distW, distH) * margin;
+
+    this.group.position.copy(camPos).addScaledVector(fwd, dist);
+    this.group.position.y = Math.max(1.35, camPos.y - 0.1);
+    this.group.lookAt(camPos.x, this.group.position.y, camPos.z);
   }
 
   public positionInFrontOfCamera(
@@ -430,16 +786,36 @@ export class VrSpatialUi {
     const { promptCtx: ctx, promptCanvas: c } = this;
     ctx.clearRect(0, 0, c.width, c.height);
     ctx.fillStyle = 'rgba(7, 15, 22, 0.9)';
-    ctx.fillRect(8, 8, c.width - 16, c.height - 16);
+    roundRectPath(ctx, 6, 6, c.width - 12, c.height - 12, 16);
+    ctx.fill();
     ctx.strokeStyle = '#39e5c6';
-    ctx.lineWidth = 4;
-    ctx.strokeRect(8, 8, c.width - 16, c.height - 16);
+    ctx.lineWidth = 3;
+    ctx.stroke();
     ctx.fillStyle = '#ffffff';
     ctx.font = 'bold 24px monospace';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(text, c.width / 2, c.height / 2);
     this.promptTex.needsUpdate = true;
+  }
+
+  public update(dt: number): void {
+    // Pop-forward animation for hovered / selected buttons
+    for (const bm of this.buttonMeshes) {
+      bm.targetPop = bm.def.id === this.hoveredId ? 1 : 0;
+      bm.pop += (bm.targetPop - bm.pop) * Math.min(1, dt * 13);
+      bm.mesh.position.z = bm.baseZ + bm.pop * 0.085;
+      const s = 1 + bm.pop * 0.05;
+      bm.mesh.scale.set(s, s, 1);
+      if (bm.pop > 0.02 && !bm.hoverDrawn) {
+        this.drawButtonFace(bm, true);
+        bm.hoverDrawn = true;
+      } else if (bm.pop <= 0.02 && bm.hoverDrawn) {
+        this.drawButtonFace(bm, false);
+        bm.hoverDrawn = false;
+      }
+    }
+    if (this.demo.group.visible) this.demo.update(dt);
   }
 
   public updateRaycast(
@@ -471,25 +847,239 @@ export class VrSpatialUi {
     hitDistance: number | null;
     hoveredButtonId: string | null;
   } {
-    const hits = this.raycaster.intersectObject(this.panelMesh, false);
-    if (hits.length === 0 || !hits[0].uv) {
-      this.hoveredId = null;
-      return { hitDistance: null, hoveredButtonId: null };
-    }
-    const uv = hits[0].uv;
-    const px = uv.x * 1024;
-    const py = (1 - uv.y) * 640;
-
+    const meshes = this.buttonMeshes.map((b) => b.mesh);
+    const hits = this.raycaster.intersectObjects(meshes, false);
+    let hitDistance: number | null = null;
     let found: string | null = null;
-    for (const b of this.buttons) {
-      if (px >= b.x && px <= b.x + b.w && py >= b.y && py <= b.y + b.h) {
-        found = b.id;
-        break;
+
+    if (hits.length > 0) {
+      hitDistance = hits[0].distance;
+      const hitMesh = hits[0].object;
+      for (const bm of this.buttonMeshes) {
+        if (bm.mesh === hitMesh) {
+          found = bm.def.id;
+          break;
+        }
+      }
+    } else {
+      // Fallback: panel hit keeps the VR laser length feedback working
+      const panelHits = this.raycaster.intersectObject(this.panelMesh, false);
+      if (panelHits.length > 0) hitDistance = panelHits[0].distance;
+    }
+
+    this.hoveredId = found;
+    return { hitDistance, hoveredButtonId: found };
+  }
+
+  // ------------------------------------------------------------------
+  // BACKING PANEL (drawn per screen)
+  // ------------------------------------------------------------------
+
+  private drawBacking(
+    title: string | null,
+    sub: string,
+    accent: string,
+    footer: string
+  ): void {
+    const ctx = this.backingCtx;
+    const c = this.backingCanvas;
+    ctx.clearRect(0, 0, c.width, c.height);
+
+    // Glass gradient body
+    const grad = ctx.createLinearGradient(0, 0, 0, c.height);
+    grad.addColorStop(0, 'rgba(10, 17, 26, 0.94)');
+    grad.addColorStop(0.5, 'rgba(7, 12, 19, 0.94)');
+    grad.addColorStop(1, 'rgba(5, 9, 14, 0.94)');
+    ctx.fillStyle = grad;
+    roundRectPath(ctx, 6, 6, c.width - 12, c.height - 12, 26);
+    ctx.fill();
+
+    // Hairline border + accent top rule
+    ctx.strokeStyle = 'rgba(255,255,255,0.10)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.fillStyle = accent;
+    ctx.globalAlpha = 0.85;
+    ctx.fillRect(40, 10, c.width - 80, 3);
+    ctx.globalAlpha = 1;
+
+    // Corner ticks
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 3;
+    ctx.globalAlpha = 0.7;
+    const t = 26;
+    for (const [cx, cy, dx, dy] of [
+      [22, 22, 1, 1],
+      [c.width - 22, 22, -1, 1],
+      [22, c.height - 22, 1, -1],
+      [c.width - 22, c.height - 22, -1, -1],
+    ] as const) {
+      ctx.beginPath();
+      ctx.moveTo(cx + dx * t, cy);
+      ctx.lineTo(cx, cy);
+      ctx.lineTo(cx, cy + dy * t);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+
+    if (title) {
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#f0f7f9';
+      ctx.font = '800 40px "Segoe UI", system-ui, sans-serif';
+      ctx.fillText(title, c.width / 2, 62);
+      ctx.fillStyle = '#8ba3ad';
+      ctx.font = '600 19px "Segoe UI", system-ui, sans-serif';
+      ctx.fillText(sub, c.width / 2, 100);
+      ctx.fillStyle = accent;
+      ctx.globalAlpha = 0.8;
+      ctx.fillRect(c.width / 2 - 90, 118, 180, 3);
+      ctx.globalAlpha = 1;
+    }
+
+    // Subtle dot grid texture
+    ctx.fillStyle = 'rgba(255,255,255,0.022)';
+    for (let y = 24; y < c.height - 24; y += 26) {
+      for (let x = 24; x < c.width - 24; x += 26) {
+        ctx.fillRect(x, y, 2, 2);
       }
     }
-    this.hoveredId = found;
-    return { hitDistance: hits[0].distance, hoveredButtonId: found };
+
+    if (footer) {
+      ctx.fillStyle = '#68808b';
+      ctx.font = '600 16px "Segoe UI", system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(footer, c.width / 2, c.height - 24);
+    }
+
+    this.backingTex.needsUpdate = true;
   }
+
+  // ------------------------------------------------------------------
+  // BUTTON FACES
+  // ------------------------------------------------------------------
+
+  private makeButtonMesh(def: VrActionButton): UiButtonMesh {
+    const pxPerUnit = 2;
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(8, Math.round(def.w * pxPerUnit));
+    canvas.height = Math.max(8, Math.round(def.h * pxPerUnit));
+    const ctx = canvas.getContext('2d')!;
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
+
+    const mesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(def.w * UI_SCALE, def.h * UI_SCALE),
+      new THREE.MeshBasicMaterial({
+        map: texture,
+        transparent: true,
+        depthWrite: false,
+      })
+    );
+    mesh.position.set(
+      (def.x + def.w / 2 - 512) * UI_SCALE,
+      (320 - (def.y + def.h / 2)) * UI_SCALE,
+      0.015
+    );
+    mesh.renderOrder = 20;
+
+    const bm: UiButtonMesh = {
+      def,
+      mesh,
+      canvas,
+      ctx,
+      texture,
+      baseZ: 0.015,
+      pop: 0,
+      targetPop: 0,
+      hoverDrawn: false,
+    };
+    this.drawButtonFace(bm, false);
+    return bm;
+  }
+
+  private drawButtonFace(bm: UiButtonMesh, hovered: boolean): void {
+    const { ctx, canvas, def } = bm;
+    const w = canvas.width;
+    const h = canvas.height;
+    ctx.clearRect(0, 0, w, h);
+
+    const variant = def.variant ?? 'secondary';
+    let g: CanvasGradient;
+    if (variant === 'primary') {
+      g = ctx.createLinearGradient(0, 0, 0, h);
+      g.addColorStop(0, hovered ? '#3af0cd' : '#1fc4a6');
+      g.addColorStop(1, hovered ? '#17b899' : '#0e8f78');
+    } else if (variant === 'danger') {
+      g = ctx.createLinearGradient(0, 0, 0, h);
+      g.addColorStop(0, hovered ? '#ff5e6c' : '#a02833');
+      g.addColorStop(1, hovered ? '#d63a49' : '#6e1d26');
+    } else if (variant === 'active') {
+      g = ctx.createLinearGradient(0, 0, 0, h);
+      g.addColorStop(0, hovered ? '#2a7d92' : '#1f6274');
+      g.addColorStop(1, hovered ? '#1d5a6b' : '#154654');
+    } else if (variant === 'ghost') {
+      g = ctx.createLinearGradient(0, 0, 0, h);
+      g.addColorStop(0, hovered ? 'rgba(30, 48, 60, 0.7)' : 'rgba(18, 30, 40, 0.55)');
+      g.addColorStop(1, hovered ? 'rgba(22, 36, 46, 0.7)' : 'rgba(12, 22, 30, 0.55)');
+    } else {
+      g = ctx.createLinearGradient(0, 0, 0, h);
+      g.addColorStop(0, hovered ? '#26455c' : '#182a38');
+      g.addColorStop(1, hovered ? '#1b3547' : '#101d28');
+    }
+
+    ctx.fillStyle = g;
+    roundRectPath(ctx, 3, 3, w - 6, h - 6, Math.min(18, h * 0.28));
+    ctx.fill();
+
+    ctx.strokeStyle = hovered
+      ? '#ffffff'
+      : variant === 'active'
+        ? '#39e5c6'
+        : variant === 'primary'
+          ? 'rgba(255,255,255,0.35)'
+          : 'rgba(120, 190, 185, 0.4)';
+    ctx.lineWidth = hovered ? 5 : 3;
+    if (hovered) {
+      ctx.shadowColor = '#39e5c6';
+      ctx.shadowBlur = 18;
+    }
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+
+    // Label
+    const fontSize = Math.min(
+      h * 0.42,
+      (w / Math.max(6, def.label.length)) * 1.55
+    );
+    ctx.fillStyle =
+      variant === 'primary' ? '#03130f' : hovered ? '#ffffff' : '#dcebee';
+    ctx.font = `700 ${Math.round(fontSize)}px "Segoe UI", system-ui, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(def.label, w / 2, h / 2 + 1);
+
+    bm.texture.needsUpdate = true;
+  }
+
+  private rebuildButtons(): void {
+    for (const bm of this.buttonMeshes) {
+      bm.mesh.removeFromParent();
+      bm.mesh.geometry.dispose();
+      bm.texture.dispose();
+      (bm.mesh.material as THREE.Material).dispose();
+    }
+    this.buttonMeshes = [];
+    for (const def of this.buttons) {
+      const bm = this.makeButtonMesh(def);
+      this.group.add(bm.mesh);
+      this.buttonMeshes.push(bm);
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // SCREENS
+  // ------------------------------------------------------------------
 
   public render(phase: SpatialPhase, state: SpatialUiState): void {
     const show =
@@ -498,260 +1088,220 @@ export class VrSpatialUi {
       phase === 'level-complete' ||
       phase === 'game-over';
     this.group.visible = show;
-    if (!show) return;
+    if (!show) {
+      this.demo.setVisible(false);
+      return;
+    }
 
-    const drawKey = `${phase}|${state.teamName}|${state.mode}|${state.turnMode}|${state.brightness}|${state.mobileUi}|${state.xrSupported}|${state.inXr}|${state.editingField}|${state.peerRole}|${state.peerRoomCode}|${state.peerInputCode}|${state.peerStatus}|${state.peerConnected}|${state.level}|${state.goTitle}|${this.hoveredId}|${state.leaderboard.length}`;
-    if (drawKey === this.lastDrawKey) return;
-    this.lastDrawKey = drawKey;
+    const showTutorial = this.screen === 'tutorial' && phase === 'menu';
+    this.demo.setVisible(showTutorial);
 
-    const { ctx, canvas } = this;
-    ctx.fillStyle = 'rgba(6, 12, 18, 0.96)';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.strokeStyle =
-      phase === 'game-over'
-        ? '#ff4757'
-        : phase === 'level-complete'
-          ? '#2ed573'
-          : '#39e5c6';
-    ctx.lineWidth = 6;
-    ctx.strokeRect(8, 8, canvas.width - 16, canvas.height - 16);
+    // Layout key (WITHOUT hover) — full rebuild only when content changes
+    const layoutKey = `${phase}|${showTutorial}|${state.teamName}|${state.mode}|${state.turnMode}|${state.brightness}|${state.mobileUi}|${state.xrSupported}|${state.inXr}|${state.editingField}|${state.peerRole}|${state.peerRoomCode}|${state.peerInputCode}|${state.peerStatus}|${state.peerConnected}|${state.level}|${state.goTitle}|${state.leaderboard.length}|${state.locationName}|${state.memoryCount}`;
+    if (layoutKey !== this.lastLayoutKey) {
+      this.lastLayoutKey = layoutKey;
+      this.buttons = [];
 
-    this.buttons = [];
-
-    if (phase === 'menu') {
-      if (state.editingField !== null) {
-        this.renderKeyboardOverlay(state);
-      } else {
-        this.renderLobby(state);
+      if (showTutorial) {
+        this.renderTutorial(state);
+      } else if (phase === 'menu') {
+        if (state.editingField !== null) {
+          this.renderKeyboardOverlay(state);
+        } else {
+          this.renderLobby(state);
+        }
+      } else if (phase === 'paused') {
+        this.renderPause(state);
+      } else if (phase === 'level-complete') {
+        this.renderLevelComplete(state);
+      } else if (phase === 'game-over') {
+        this.renderGameOver(state);
       }
-    } else if (phase === 'paused') {
-      this.drawHeader(
-        'STASIS PAUSE',
-        `SECTOR ${String(state.level).padStart(2, '0')} // SQUAD ${state.teamName}`
-      );
-      const turnLabel =
-        state.turnMode === 'snap'
-          ? 'TURN: SNAP 45°'
-          : state.turnMode === 'smooth'
-            ? 'TURN: SMOOTH'
-            : 'TURN: OFF';
-      const brightLabel = `BRIGHTNESS: ${state.brightness.toUpperCase()}`;
-      this.buttons.push(
-        { id: 'vr-resume', label: 'RESUME ESCAPE', x: 212, y: 152, w: 600, h: 72, variant: 'primary' },
-        { id: 'vr-cycle-turn', label: turnLabel, x: 212, y: 242, w: 294, h: 68, variant: 'secondary' },
-        { id: 'ui-cycle-brightness', label: brightLabel, x: 518, y: 242, w: 294, h: 68, variant: state.brightness === 'horror' ? 'secondary' : 'active' },
-        { id: 'vr-restart-level', label: 'RESTART CURRENT LEVEL', x: 212, y: 328, w: 600, h: 68, variant: 'secondary' },
-        { id: 'vr-restart-game', label: 'RESTART GAME (TEAM SELECT)', x: 212, y: 414, w: 600, h: 68, variant: 'secondary' },
-        { id: 'vr-stop-game', label: 'STOP GAME', x: 212, y: 500, w: 600, h: 68, variant: 'danger' }
-      );
-    } else if (phase === 'level-complete') {
-      this.drawHeader(
-        'NEXT CHAPTER AWAITS',
-        `SECTOR ${String(state.level).padStart(2, '0')} ESCAPED BY BOAT // SQUAD ${state.teamName}`,
-        '#2ed573'
-      );
-      this.drawLabel(
-        512,
-        196,
-        `LEVEL TIME: ${formatTimeMs(state.lastLevelMs)}   |   TOTAL RUN: ${formatTimeMs(state.totalRunMs)}   |   CHAPTERS: ${state.levelsCleared}`,
-        true
-      );
-      ctx.fillStyle = '#9db4c0';
-      ctx.font = '20px monospace';
-      ctx.textAlign = 'center';
-      ctx.fillText(
-        'The blast doors sealed behind you. Your boat drifts into calmer waters.',
-        512,
-        240
-      );
-      this.buttons.push(
-        { id: 'vr-next-level', label: 'CONTINUE TO NEXT CHAPTER', x: 162, y: 285, w: 700, h: 86, variant: 'primary' },
-        { id: 'vr-restart-level', label: 'REPLAY THIS CHAPTER', x: 162, y: 392, w: 700, h: 74, variant: 'secondary' },
-        { id: 'vr-stop-game', label: 'FINISH RUN & VIEW LEADERBOARD', x: 162, y: 486, w: 700, h: 74, variant: 'secondary' }
-      );
-    } else if (phase === 'game-over') {
-      this.drawHeader(state.goTitle, state.goReason, '#ff4757');
-      this.drawLabel(
-        512,
-        200,
-        `REACHED SECTOR ${String(state.level).padStart(2, '0')}   |   CHAPTERS CLEARED: ${state.levelsCleared}`,
-        true
-      );
-      this.buttons.push(
-        { id: 'vr-restart-game', label: 'RETRY (ENTER NEW TEAM NAME)', x: 162, y: 268, w: 700, h: 84, variant: 'primary' },
-        { id: 'vr-restart-level', label: 'RESTART SAME LEVEL', x: 162, y: 376, w: 700, h: 74, variant: 'secondary' },
-        { id: 'vr-stop-game', label: 'STOP GAME (MAIN LOBBY)', x: 162, y: 474, w: 700, h: 74, variant: 'danger' }
-      );
+
+      this.rebuildButtons();
     }
 
-    for (const b of this.buttons) {
-      this.drawButton(b, b.id === this.hoveredId);
+    // Cheap hover-face refresh: only redraw buttons whose hover state flipped
+    for (const bm of this.buttonMeshes) {
+      const hovered = bm.def.id === this.hoveredId;
+      if (hovered !== bm.hoverDrawn) {
+        this.drawButtonFace(bm, hovered);
+        bm.hoverDrawn = hovered;
+      }
     }
-    this.texture.needsUpdate = true;
   }
 
   private renderLobby(state: SpatialUiState): void {
-    const { ctx } = this;
-    this.drawHeader(
-      'PROJECT LAZARUS // BIO-LAB ESCAPE',
+    this.drawBacking(
+      null,
+      '',
+      '#39e5c6',
       state.inXr
-        ? 'POINT RIGHT HAND & PULL TRIGGER TO SELECT'
-        : 'CLICK / TAP OPTIONS BELOW TO LAUNCH'
+        ? 'POINT RIGHT CONTROLLER — PULL TRIGGER TO SELECT'
+        : 'CLICK / TAP TO SELECT — HOVER TO POP FORWARD'
     );
 
-    // Left column (x: 40..570)
-    // Team Name box + Edit button
-    ctx.fillStyle = 'rgba(14, 26, 36, 0.9)';
-    ctx.fillRect(40, 128, 365, 50);
-    ctx.strokeStyle = state.teamName ? '#39e5c6' : '#ff4757';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(40, 128, 365, 50);
-    ctx.fillStyle = '#8ea6b3';
-    ctx.font = 'bold 14px monospace';
+    // Brand row inside the panel
+    const ctx = this.backingCtx;
     ctx.textAlign = 'left';
-    ctx.fillText('TEAM:', 52, 158);
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#f0f7f9';
+    ctx.font = '800 30px "Segoe UI", system-ui, sans-serif';
+    ctx.fillText('NIGERO', 44, 52);
+    ctx.fillStyle = '#39e5c6';
+    ctx.fillRect(44, 74, 118, 3);
+    ctx.fillStyle = '#8ba3ad';
+    ctx.font = '600 17px "Segoe UI", system-ui, sans-serif';
+    ctx.fillText(
+      `${state.locationName} // ${state.locationTagline}`,
+      180,
+      56
+    );
+
+    // ---- Left column: identity + modes ----
+    ctx.fillStyle = 'rgba(14, 26, 36, 0.75)';
+    roundRectPath(ctx, 40, 110, 500, 54, 12);
+    ctx.fill();
+    ctx.strokeStyle = state.teamName ? 'rgba(57,229,198,0.5)' : '#ff4757';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.fillStyle = '#8ea6b3';
+    ctx.font = 'bold 15px "Segoe UI", system-ui, sans-serif';
+    ctx.fillText('SUBJECT PAIR', 58, 130);
     ctx.fillStyle = '#ffffff';
-    ctx.font = 'bold 21px monospace';
-    ctx.fillText(state.teamName || 'ENTER NAME...', 108, 159);
+    ctx.font = 'bold 24px "Segoe UI", system-ui, sans-serif';
+    ctx.fillText(state.teamName || 'ENTER NAME...', 190, 138);
 
     this.buttons.push({
       id: 'ui-edit-team',
-      label: 'EDIT NAME',
-      x: 416,
-      y: 128,
-      w: 154,
-      h: 50,
+      label: 'EDIT',
+      x: 430,
+      y: 118,
+      w: 96,
+      h: 38,
       variant: 'secondary',
     });
 
-    // 4 Play Mode buttons
     const modes: { id: GameMode; label: string }[] = [
-      { id: 'coop-ai', label: '2P AI PARTNER' },
-      { id: 'coop-peer', label: '2P ONLINE ROOM' },
-      { id: 'coop-split', label: '2P SPLIT' },
-      { id: 'solo', label: '1P SOLO' },
+      { id: 'coop-ai', label: '2P — AI PARTNER' },
+      { id: 'coop-peer', label: '2P — ONLINE ROOM' },
+      { id: 'coop-split', label: '2P — SPLIT SCREEN' },
+      { id: 'solo', label: '1P — SOLO' },
     ];
     modes.forEach((m, i) => {
       const col = i % 2;
       const row = Math.floor(i / 2);
-      const bx = 40 + col * 268;
-      const by = 192 + row * 54;
+      const bx = 40 + col * 258;
+      const by = 180 + row * 56;
       const disabled = state.inXr && m.id === 'coop-split';
       this.buttons.push({
         id: disabled ? 'ui-noop' : `ui-mode-${m.id}`,
-        label: disabled ? `${m.label} (PC)` : m.label,
+        label: disabled ? `${m.label} (PC ONLY)` : m.label,
         x: bx,
         y: by,
-        w: 258,
+        w: 246,
         h: 46,
         variant: state.mode === m.id ? 'active' : 'secondary',
       });
     });
 
-    // Online Room Multiplayer panel OR Options
+    // ---- Online room panel OR options grid ----
     if (state.mode === 'coop-peer') {
-      ctx.fillStyle = 'rgba(10, 22, 32, 0.95)';
-      ctx.fillRect(40, 308, 530, 174);
-      ctx.strokeStyle = 'rgba(57, 229, 198, 0.45)';
+      ctx.fillStyle = 'rgba(10, 22, 32, 0.85)';
+      roundRectPath(ctx, 40, 300, 500, 168, 14);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(57, 229, 198, 0.35)';
       ctx.lineWidth = 2;
-      ctx.strokeRect(40, 308, 530, 174);
+      ctx.stroke();
 
       this.buttons.push(
-        { id: 'ui-peer-host', label: 'CREATE ROOM', x: 54, y: 320, w: 168, h: 46, variant: 'secondary' },
-        { id: 'ui-edit-room', label: `CODE: ${state.peerInputCode || '____'}`, x: 232, y: 320, w: 184, h: 46, variant: 'secondary' },
-        { id: 'ui-peer-join', label: 'JOIN ROOM', x: 426, y: 320, w: 132, h: 46, variant: 'primary' }
+        { id: 'ui-peer-host', label: 'CREATE ROOM', x: 56, y: 314, w: 150, h: 44, variant: 'secondary' },
+        { id: 'ui-edit-room', label: `CODE ${state.peerInputCode || '____'}`, x: 216, y: 314, w: 170, h: 44, variant: 'secondary' },
+        { id: 'ui-peer-join', label: 'JOIN', x: 396, y: 314, w: 128, h: 44, variant: 'primary' }
       );
 
       if (state.peerRoomCode && state.peerRole === 'host') {
         ctx.fillStyle = '#39e5c6';
         ctx.font = 'bold 20px monospace';
         ctx.textAlign = 'left';
-        ctx.fillText(`HOST CODE: ${state.peerRoomCode}`, 56, 398);
+        ctx.fillText(`HOST CODE: ${state.peerRoomCode}`, 58, 392);
         this.buttons.push({
           id: 'ui-peer-copy',
           label: 'COPY INVITE LINK',
-          x: 320,
-          y: 374,
-          w: 238,
+          x: 300,
+          y: 372,
+          w: 224,
           h: 40,
           variant: 'secondary',
         });
       }
 
       ctx.fillStyle = state.peerConnected ? '#2ed573' : '#ffa502';
-      ctx.font = 'bold 15px monospace';
+      ctx.font = 'bold 15px "Segoe UI", system-ui, sans-serif';
       ctx.textAlign = 'left';
-      const statusTxt = (state.peerStatus || 'Create a Room or enter a Code to join.').slice(0, 56);
-      ctx.fillText(statusTxt, 54, 444);
+      const statusTxt = (state.peerStatus || 'Create a Room or enter a Code to join.').slice(0, 52);
+      ctx.fillText(statusTxt, 58, 440);
     } else {
       const turnTxt =
         state.turnMode === 'snap'
-          ? 'RIGHT STICK: SNAP 45°'
+          ? 'TURN: SNAP 45°'
           : state.turnMode === 'smooth'
-            ? 'RIGHT STICK: SMOOTH'
-            : 'RIGHT STICK: OFF';
+            ? 'TURN: SMOOTH'
+            : 'TURN: OFF';
       this.buttons.push(
-        { id: 'vr-cycle-turn', label: turnTxt, x: 40, y: 314, w: 260, h: 52, variant: 'secondary' },
-        {
-          id: 'ui-toggle-mobile',
-          label: `MOBILE PAD: ${state.mobileUi ? 'ON' : 'OFF'}`,
-          x: 310,
-          y: 314,
-          w: 260,
-          h: 52,
-          variant: state.mobileUi ? 'active' : 'secondary',
-        }
+        { id: 'vr-cycle-turn', label: turnTxt, x: 40, y: 302, w: 160, h: 48, variant: 'secondary' },
+        { id: 'ui-toggle-mobile', label: `TOUCH PAD: ${state.mobileUi ? 'ON' : 'OFF'}`, x: 210, y: 302, w: 160, h: 48, variant: state.mobileUi ? 'active' : 'secondary' },
+        { id: 'ui-cycle-brightness', label: `LIGHT: ${state.brightness.toUpperCase()}`, x: 380, y: 302, w: 160, h: 48, variant: state.brightness === 'horror' ? 'secondary' : 'active' }
       );
-
-      const brightTxt = `BRIGHTNESS: ${state.brightness.toUpperCase()}`;
       this.buttons.push({
-        id: 'ui-cycle-brightness',
-        label: brightTxt,
+        id: 'ui-cycle-location',
+        label: `LOCATION: ${state.locationName}`,
         x: 40,
-        y: 382,
-        w: state.inXr ? 530 : 260,
-        h: 54,
-        variant: state.brightness === 'horror' ? 'secondary' : 'active',
+        y: 362,
+        w: 330,
+        h: 48,
+        variant: 'secondary',
       });
       if (!state.inXr) {
         this.buttons.push({
           id: 'ui-enter-vr',
           label: state.xrSupported ? 'ENTER WEBXR VR' : 'WEBXR VR',
-          x: 310,
-          y: 382,
-          w: 260,
-          h: 54,
+          x: 380,
+          y: 362,
+          w: 160,
+          h: 48,
           variant: 'secondary',
         });
       }
     }
 
-    // Right column (x: 590..984): Leaderboard
-    ctx.fillStyle = 'rgba(11, 22, 31, 0.92)';
-    ctx.fillRect(590, 128, 394, 354);
-    ctx.strokeStyle = 'rgba(57, 229, 198, 0.35)';
+    // ---- Right column: leaderboard + memories ----
+    ctx.fillStyle = 'rgba(11, 22, 31, 0.8)';
+    roundRectPath(ctx, 566, 110, 418, 250, 14);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(57, 229, 198, 0.28)';
     ctx.lineWidth = 2;
-    ctx.strokeRect(590, 128, 394, 354);
+    ctx.stroke();
 
     ctx.fillStyle = '#39e5c6';
-    ctx.font = 'bold 19px monospace';
+    ctx.font = 'bold 18px "Segoe UI", system-ui, sans-serif';
     ctx.textAlign = 'left';
-    ctx.fillText('FASTEST ESCAPE LEADERBOARD', 606, 158);
+    ctx.fillText('FASTEST ESCAPES', 586, 140);
     this.buttons.push({
       id: 'ui-clear-lb',
       label: 'CLEAR',
-      x: 904,
-      y: 136,
-      w: 70,
+      x: 900,
+      y: 122,
+      w: 68,
       h: 32,
       variant: 'danger',
     });
 
-    const top = state.leaderboard.slice(0, 7);
+    const top = state.leaderboard.slice(0, 5);
     if (top.length === 0) {
       ctx.fillStyle = '#8ea6b3';
-      ctx.font = '16px monospace';
-      ctx.fillText('No escapes yet. Escape to set a time!', 606, 220);
+      ctx.font = '16px "Segoe UI", system-ui, sans-serif';
+      ctx.fillText('No escapes yet. Be the first pair out.', 586, 190);
     } else {
       top.forEach((e, idx) => {
         ctx.fillStyle = idx === 0 ? '#ffd166' : '#e6f2f5';
@@ -759,56 +1309,91 @@ export class VrSpatialUi {
         const nm = e.teamName.slice(0, 12).padEnd(13, ' ');
         ctx.fillText(
           `${idx + 1}. ${nm} ${formatTimeMs(e.bestLevelTimeMs)} (${e.levelsCleared})`,
-          606,
-          198 + idx * 38
+          586,
+          178 + idx * 36
         );
       });
     }
 
-    // Start CTA button
+    // Memory fragments counter card
+    ctx.fillStyle = 'rgba(11, 22, 31, 0.8)';
+    roundRectPath(ctx, 566, 374, 418, 94, 14);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255, 209, 102, 0.3)';
+    ctx.stroke();
+    ctx.fillStyle = '#ffd166';
+    ctx.font = 'bold 17px "Segoe UI", system-ui, sans-serif';
+    ctx.fillText('MEMORY FRAGMENTS RECOVERED', 586, 402);
+    ctx.fillStyle = '#e6f2f5';
+    ctx.font = 'bold 26px monospace';
+    ctx.fillText(
+      `${state.memoryCount} / ${state.memoryTotal || 7}`,
+      586,
+      440
+    );
+    ctx.fillStyle = '#8ea6b3';
+    ctx.font = '14px "Segoe UI", system-ui, sans-serif';
+    ctx.textAlign = 'right';
+    ctx.fillText('Find the archive TVs in-sector', 968, 440);
+    ctx.textAlign = 'left';
+
+    // ---- Bottom row: tutorial + start ----
+    this.buttons.push({
+      id: 'ui-tutorial',
+      label: 'HOW TO PLAY',
+      x: 40,
+      y: 496,
+      w: 240,
+      h: 88,
+      variant: 'ghost',
+    });
+
     const startLabel =
       state.mode === 'coop-peer'
         ? state.peerConnected && state.peerRole === 'host'
-          ? 'START ONLINE MATCH (HOST)'
+          ? 'START ONLINE MATCH'
           : state.peerRole === 'guest' && state.peerConnected
             ? 'WAITING FOR HOST...'
             : 'CONNECT ROOM FIRST'
-        : 'INITIATE AWAKENING (START)';
+        : 'INITIATE AWAKENING';
 
     this.buttons.push({
       id: 'vr-start',
       label: startLabel,
-      x: 40,
-      y: 504,
-      w: 944,
-      h: 92,
+      x: 296,
+      y: 496,
+      w: 688,
+      h: 88,
       variant: 'primary',
     });
   }
 
   private renderKeyboardOverlay(state: SpatialUiState): void {
-    const { ctx } = this;
     const isTeam = state.editingField === 'team';
     const current = isTeam ? state.teamName : state.peerInputCode;
-    this.drawHeader(
-      isTeam ? 'ENTER TEAM NAME' : 'ENTER 5-CHAR ROOM CODE',
-      'TYPE ON KEYBOARD OR CLICK/TRIGGER KEYS BELOW'
+    this.drawBacking(
+      isTeam ? 'ENTER SUBJECT NAME' : 'ENTER ROOM CODE',
+      'TYPE ON KEYBOARD OR TAP THE 3D KEYS',
+      '#39e5c6',
+      'ESC / DONE TO CONFIRM'
     );
 
+    const ctx = this.backingCtx;
     ctx.fillStyle = 'rgba(12, 24, 34, 0.96)';
-    ctx.fillRect(160, 136, 704, 64);
+    roundRectPath(ctx, 160, 132, 704, 64, 12);
+    ctx.fill();
     ctx.strokeStyle = '#39e5c6';
     ctx.lineWidth = 3;
-    ctx.strokeRect(160, 136, 704, 64);
+    ctx.stroke();
     ctx.fillStyle = '#ffffff';
     ctx.font = 'bold 34px monospace';
     ctx.textAlign = 'center';
-    ctx.fillText(`${current || ''}_`, 512, 178);
+    ctx.textBaseline = 'middle';
+    ctx.fillText(`${current || ''}_`, 512, 165);
 
     KEY_ROWS.forEach((row, rIdx) => {
-      const y = 230 + rIdx * 88;
-      const startX = 62;
-      let curX = startX;
+      const y = 224 + rIdx * 86;
+      let curX = 62;
       row.forEach((key) => {
         const w = key === 'SPACE' || key === 'BACK' || key === 'DONE' ? 112 : 82;
         this.buttons.push({
@@ -817,7 +1402,7 @@ export class VrSpatialUi {
           x: curX,
           y,
           w,
-          h: 72,
+          h: 70,
           variant: key === 'DONE' ? 'primary' : key === 'BACK' ? 'danger' : 'secondary',
         });
         curX += w + 8;
@@ -825,55 +1410,209 @@ export class VrSpatialUi {
     });
   }
 
-  private drawHeader(title: string, sub: string, color = '#39e5c6'): void {
-    const { ctx } = this;
-    ctx.textAlign = 'center';
-    ctx.fillStyle = color;
-    ctx.font = 'bold 36px monospace';
-    ctx.fillText(title, 512, 62);
-    ctx.fillStyle = '#9db4c0';
-    ctx.font = 'bold 18px monospace';
-    ctx.fillText(sub, 512, 98);
+  private renderPause(state: SpatialUiState): void {
+    this.drawBacking(
+      'STASIS PAUSE',
+      `SECTOR ${String(state.level).padStart(2, '0')} // SUBJECT PAIR ${state.teamName}`,
+      '#39e5c6',
+      'ESC OR B BUTTON TO RESUME'
+    );
+    const turnLabel =
+      state.turnMode === 'snap'
+        ? 'TURN: SNAP 45°'
+        : state.turnMode === 'smooth'
+          ? 'TURN: SMOOTH'
+          : 'TURN: OFF';
+
+    this.buttons.push(
+      { id: 'vr-resume', label: 'RESUME ESCAPE', x: 212, y: 148, w: 600, h: 72, variant: 'primary' },
+      { id: 'vr-cycle-turn', label: turnLabel, x: 212, y: 238, w: 294, h: 64, variant: 'secondary' },
+      { id: 'ui-cycle-brightness', label: `LIGHT: ${state.brightness.toUpperCase()}`, x: 518, y: 238, w: 294, h: 64, variant: state.brightness === 'horror' ? 'secondary' : 'active' },
+      { id: 'ui-cycle-location', label: `LOCATION: ${state.locationName}`, x: 212, y: 318, w: 600, h: 64, variant: 'secondary' },
+      { id: 'vr-restart-level', label: 'RESTART CURRENT SECTOR', x: 212, y: 398, w: 294, h: 64, variant: 'secondary' },
+      { id: 'vr-restart-game', label: 'RESTART RUN', x: 518, y: 398, w: 294, h: 64, variant: 'secondary' },
+      { id: 'vr-stop-game', label: 'ABANDON RUN — RETURN TO HUB', x: 212, y: 478, w: 600, h: 64, variant: 'danger' }
+    );
   }
 
-  private drawLabel(x: number, y: number, text: string, center = false): void {
-    const { ctx } = this;
-    ctx.textAlign = center ? 'center' : 'left';
-    ctx.fillStyle = '#e6f2f5';
-    ctx.font = 'bold 21px monospace';
-    ctx.fillText(text, x, y);
-  }
-
-  private drawButton(b: VrActionButton, hovered: boolean): void {
-    const { ctx } = this;
-    const bg =
-      b.variant === 'primary'
-        ? hovered
-          ? '#32e6c5'
-          : '#21a68e'
-        : b.variant === 'active'
-          ? hovered
-            ? '#2a6f82'
-            : '#1c5363'
-          : b.variant === 'danger'
-            ? hovered
-              ? '#ff5e6c'
-              : '#8a232d'
-            : hovered
-              ? '#244154'
-              : '#142430';
-
-    ctx.fillStyle = bg;
-    ctx.fillRect(b.x, b.y, b.w, b.h);
-    ctx.strokeStyle =
-      hovered ? '#ffffff' : b.variant === 'active' ? '#39e5c6' : 'rgba(57,229,198,0.55)';
-    ctx.lineWidth = hovered ? 4.5 : 2;
-    ctx.strokeRect(b.x, b.y, b.w, b.h);
-
-    ctx.fillStyle = b.variant === 'primary' ? '#041411' : '#ffffff';
-    ctx.font = `bold ${b.h >= 80 ? 26 : b.w < 120 ? 18 : 20}px monospace`;
+  private renderLevelComplete(state: SpatialUiState): void {
+    this.drawBacking(
+      'NEXT CHAPTER AWAITS',
+      `SECTOR ${String(state.level).padStart(2, '0')} ESCAPED BY BOAT // PAIR ${state.teamName}`,
+      '#2ed573',
+      'THE CURE IS SAFE — FOR NOW'
+    );
+    const ctx = this.backingCtx;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(b.label, b.x + b.w / 2, b.y + b.h / 2);
+    ctx.fillStyle = '#e6f2f5';
+    ctx.font = 'bold 22px monospace';
+    ctx.fillText(
+      `SECTOR TIME ${formatTimeMs(state.lastLevelMs)}   |   RUN TOTAL ${formatTimeMs(state.totalRunMs)}   |   SECTORS CLEARED ${state.levelsCleared}`,
+      512,
+      180
+    );
+    ctx.fillStyle = '#9db4c0';
+    ctx.font = '19px "Segoe UI", system-ui, sans-serif';
+    ctx.fillText(
+      'The blast doors sealed behind you. The boat drifts into calmer water —',
+      512,
+      226
+    );
+    ctx.fillText(
+      'two immune heartbeats carrying the only cure left on Earth.',
+      512,
+      254
+    );
+
+    this.buttons.push(
+      { id: 'vr-next-level', label: 'CONTINUE TO NEXT SECTOR', x: 162, y: 292, w: 700, h: 84, variant: 'primary' },
+      { id: 'vr-restart-level', label: 'REPLAY THIS SECTOR', x: 162, y: 396, w: 700, h: 70, variant: 'secondary' },
+      { id: 'vr-stop-game', label: 'FINISH RUN — RETURN TO HUB', x: 162, y: 484, w: 700, h: 70, variant: 'secondary' }
+    );
+  }
+
+  private renderGameOver(state: SpatialUiState): void {
+    this.drawBacking(
+      state.goTitle,
+      state.goReason,
+      '#ff4757',
+      'THE SECTOR FORGETS. THE NEXT PAIR WILL REMEMBER.'
+    );
+    const ctx = this.backingCtx;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#e6f2f5';
+    ctx.font = 'bold 22px monospace';
+    ctx.fillText(
+      `REACHED SECTOR ${String(state.level).padStart(2, '0')}   |   SECTORS CLEARED ${state.levelsCleared}`,
+      512,
+      190
+    );
+
+    this.buttons.push(
+      { id: 'vr-restart-game', label: 'RETRY — NEW SUBJECT PAIR', x: 162, y: 262, w: 700, h: 84, variant: 'primary' },
+      { id: 'vr-restart-level', label: 'RESTART SAME SECTOR', x: 162, y: 370, w: 700, h: 70, variant: 'secondary' },
+      { id: 'vr-stop-game', label: 'RETURN TO HUB', x: 162, y: 458, w: 700, h: 70, variant: 'danger' }
+    );
+  }
+
+  private renderTutorial(state: SpatialUiState): void {
+    this.drawBacking(
+      'TRAINING DECK',
+      'CONTROLS BY DEVICE — THE VR CARD SHOWS A LIVE CONTROLLER DEMO',
+      '#54a0ff',
+      'SELECT BACK WHEN READY, SUBJECT PAIR'
+    );
+
+    const ctx = this.backingCtx;
+    ctx.textBaseline = 'middle';
+
+    // ---- Three control cards in a grid ----
+    const cards = [
+      {
+        title: 'VR — WEBXR',
+        accent: '#39e5c6',
+        lines: [
+          'LEFT STICK ......... WALK / STRAFE',
+          'RIGHT STICK ........ SNAP / SMOOTH TURN',
+          'TRIGGER ............ INTERACT, GRAB, SELECT',
+          'GRIP ................ HOLD TO CLIMB / SCAN',
+          'B / Y BUTTON ........ MENU & PAUSE',
+          'LEFT WRIST .......... BIO-WATCH RADAR',
+        ],
+      },
+      {
+        title: 'PC — KEYBOARD',
+        accent: '#54a0ff',
+        lines: [
+          'W A S D ............ MOVE',
+          'MOUSE .............. LOOK (CLICK TO LOCK)',
+          'E .................. INTERACT / OPEN SHELF',
+          'R (HOLD) ........... REVIVE PARTNER',
+          'Q / TAB ............ RAISE BIO-WATCH',
+          'ESC ................ PAUSE MENU',
+        ],
+      },
+      {
+        title: 'MOBILE — TOUCH',
+        accent: '#ffd166',
+        lines: [
+          'LEFT HALF .......... FREE MOVE STICK',
+          'RIGHT HALF ......... DRAG TO TURN / LOOK',
+          'INTERACT ........... TAP — OPEN / GRAB / SCAN',
+          'REVIVE ............. HOLD NEAR PARTNER',
+          'WATCH .............. BIO-WATCH RADAR',
+          'FULL ............... LANDSCAPE (OPTIONAL)',
+        ],
+      },
+    ];
+
+    const cardW = 300;
+    const cardH = 240;
+    const gap = 16;
+    const startX = 40;
+    const startY = 136;
+    cards.forEach((card, i) => {
+      const cx = startX + i * (cardW + gap);
+      ctx.fillStyle = 'rgba(10, 20, 30, 0.82)';
+      roundRectPath(ctx, cx, startY, cardW, cardH, 14);
+      ctx.fill();
+      ctx.strokeStyle = `${card.accent}66`;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      ctx.fillStyle = card.accent;
+      ctx.font = 'bold 20px "Segoe UI", system-ui, sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillText(card.title, cx + 18, startY + 30);
+      ctx.fillStyle = card.accent;
+      ctx.globalAlpha = 0.6;
+      ctx.fillRect(cx + 18, startY + 46, 60, 3);
+      ctx.globalAlpha = 1;
+
+      ctx.fillStyle = '#cfe0e6';
+      ctx.font = '14.5px monospace';
+      card.lines.forEach((ln, li) => {
+        ctx.fillText(ln, cx + 18, startY + 74 + li * 27);
+      });
+    });
+
+    // VR demo hint under the cards (demo mesh floats to the right of panel)
+    ctx.fillStyle = '#8ba3ad';
+    ctx.font = '600 16px "Segoe UI", system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(
+      state.inXr
+        ? 'THE LIVE CONTROLLER DEMO IS FLOATING BESIDE THIS PANEL — WATCH IT CYCLE THROUGH EVERY INPUT'
+        : 'A LIVE 3D CONTROLLER DEMO FLOATS BESIDE THIS PANEL CYCLING THROUGH EVERY VR INPUT',
+      512,
+      412
+    );
+
+    // Objective reminder strip
+    ctx.fillStyle = 'rgba(10, 20, 30, 0.82)';
+    roundRectPath(ctx, 40, 436, 944, 60, 12);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(57,229,198,0.3)';
+    ctx.stroke();
+    ctx.fillStyle = '#dcebee';
+    ctx.font = '600 17px "Segoe UI", system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(
+      'IN-SECTOR: FIND THE BIO-KEY ON SHELVES → DUAL-AUTH THE EXIT AIRLOCK → CLIMB TO THE BOAT BEFORE 08:00',
+      512,
+      466
+    );
+
+    this.buttons.push({
+      id: 'ui-tutorial-back',
+      label: '← BACK TO LOBBY',
+      x: 362,
+      y: 520,
+      w: 300,
+      h: 72,
+      variant: 'primary',
+    });
   }
 }

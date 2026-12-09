@@ -11,6 +11,14 @@ import {
   createSignTexture,
   createWallTextures,
 } from './textures';
+import {
+  createPetriStack,
+  createPropMaterials,
+  createSpecimenJar,
+  populateDeskProps,
+  populatePropTier,
+} from './props';
+import { LOCATION_THEMES, LocationTheme } from './themes';
 
 export interface ShelfVisual {
   id: string;
@@ -55,22 +63,28 @@ export interface WorldVisuals {
 
 export function buildLabWorld(
   layout: LabLayout,
-  isSinglePlayer: boolean
+  isSinglePlayer: boolean,
+  theme: LocationTheme = LOCATION_THEMES[0]
 ): WorldVisuals {
   const root = new THREE.Group();
   const rng = createRng((layout.seed ^ 0x9e3779b9) >>> 0);
   const { gridSize, cellSize } = layout;
   const worldSize = gridSize * cellSize;
   const wallHeight = 3.9;
+  const accentHex = `#${theme.cryoGlow.toString(16).padStart(6, '0')}`;
 
-  // Ambient + subtle cool/warm Hemisphere fill for crisp 90fps VR lighting
-  const ambientLight = new THREE.AmbientLight(0x213644, 0.58);
+  // Ambient + subtle hemisphere fill tinted by the active LOCATION theme
+  const ambientLight = new THREE.AmbientLight(theme.ambientColor, theme.ambientIntensity);
   root.add(ambientLight);
-  const hemi = new THREE.HemisphereLight(0x456f85, 0x0c1116, 0.42);
+  const hemi = new THREE.HemisphereLight(theme.lightTubeColor, theme.fogColor, 0.42);
   root.add(hemi);
 
-  // PBR Material Library
-  const floorTex = createFloorTextures(gridSize * 2);
+  // PBR Material Library — fully procedural per location theme
+  const floorTex = createFloorTextures(
+    gridSize * 2,
+    theme.floorPalette,
+    theme.floorPattern
+  );
   const floorMat = new THREE.MeshStandardMaterial({
     map: floorTex.map,
     bumpMap: floorTex.bumpMap,
@@ -80,7 +94,7 @@ export function buildLabWorld(
     metalness: 0.25,
   });
 
-  const ceilTex = createCeilingTextures(gridSize * 2);
+  const ceilTex = createCeilingTextures(gridSize * 2, theme.ceilingPalette);
   const ceilMat = new THREE.MeshStandardMaterial({
     map: ceilTex.map,
     bumpMap: ceilTex.bumpMap,
@@ -90,7 +104,7 @@ export function buildLabWorld(
     metalness: 0.15,
   });
 
-  const wallTex = createWallTextures();
+  const wallTex = createWallTextures(theme.wallPalette, theme.wallPattern);
   const wallMat = new THREE.MeshStandardMaterial({
     map: wallTex.map,
     bumpMap: wallTex.bumpMap,
@@ -100,7 +114,8 @@ export function buildLabWorld(
     metalness: 0.28,
   });
 
-  const metalTex = createBrushedMetalTextures('#4a5c6a');
+  const metalBase = `#${theme.metalTint.toString(16).padStart(6, '0')}`;
+  const metalTex = createBrushedMetalTextures(metalBase, accentHex);
   const darkMetalMat = new THREE.MeshStandardMaterial({
     map: metalTex.map,
     bumpMap: metalTex.bumpMap,
@@ -124,8 +139,9 @@ export function buildLabWorld(
     metalness: 0.75,
     roughness: 0.35,
   });
-  const monitorTex = createMonitorTexture();
+  const monitorTex = createMonitorTexture(accentHex);
   const bioSpillTex = createBioSpillTexture();
+  const propMats = createPropMaterials(theme);
 
   // Floor & Ceiling planes
   const floor = new THREE.Mesh(
@@ -234,7 +250,7 @@ export function buildLabWorld(
             const sign = new THREE.Mesh(
               new THREE.PlaneGeometry(2.1, 0.52),
               new THREE.MeshBasicMaterial({
-                map: createSignTexture(roomLabel, '#39e5c6', 'CONTAINMENT ZONE'),
+                map: createSignTexture(roomLabel, accentHex, theme.signSub),
               })
             );
             sign.position.set(wx, 3.08, wz);
@@ -274,9 +290,12 @@ export function buildLabWorld(
     roughness: 0.6,
   });
 
+  // Wall blocks stop 4cm BELOW the ceiling plane (3.9) so their top faces can
+  // never z-fight with the ceiling strips when looking up near the dock stairwell.
+  const wallBlockH = wallHeight - 0.04;
   if (wallTransforms.length > 0) {
     const wallInst = new THREE.InstancedMesh(
-      new THREE.BoxGeometry(cellSize, wallHeight, cellSize),
+      new THREE.BoxGeometry(cellSize, wallBlockH, cellSize),
       wallMat,
       wallTransforms.length
     );
@@ -286,7 +305,7 @@ export function buildLabWorld(
       wallTransforms.length
     );
     wallTransforms.forEach((p, idx) => {
-      dummy.position.set(p.x, wallHeight / 2, p.z);
+      dummy.position.set(p.x, wallBlockH / 2, p.z);
       dummy.rotation.set(0, 0, 0);
       dummy.updateMatrix();
       wallInst.setMatrixAt(idx, dummy.matrix);
@@ -354,10 +373,10 @@ export function buildLabWorld(
   const cryoPodDoors: THREE.Mesh[] = [];
   const podCount = isSinglePlayer ? 1 : 2;
   const podGlassMat = new THREE.MeshStandardMaterial({
-    color: 0x7ff5e6,
+    color: theme.cryoGlow,
     transparent: true,
     opacity: 0.36,
-    emissive: 0x125a52,
+    emissive: theme.tankEmissive,
     emissiveIntensity: 0.75,
     roughness: 0.15,
     metalness: 0.1,
@@ -387,7 +406,7 @@ export function buildLabWorld(
     const floorRing = new THREE.Mesh(
       new THREE.RingGeometry(0.86, 0.94, 24),
       new THREE.MeshBasicMaterial({
-        color: i < podCount ? 0x39e5c6 : 0x3d4c54,
+        color: i < podCount ? theme.cryoGlow : 0x3d4c54,
         side: THREE.DoubleSide,
       })
     );
@@ -416,8 +435,8 @@ export function buildLabWorld(
       const coolantTank = new THREE.Mesh(
         new THREE.CylinderGeometry(0.11, 0.11, 1.35, 10),
         new THREE.MeshStandardMaterial({
-          color: 0x2ec4b6,
-          emissive: 0x0b6e64,
+          color: theme.cryoGlow,
+          emissive: theme.tankEmissive,
           emissiveIntensity: i < podCount ? 0.9 : 0.15,
           roughness: 0.2,
         })
@@ -438,7 +457,8 @@ export function buildLabWorld(
       new THREE.PlaneGeometry(0.45, 0.26),
       new THREE.MeshBasicMaterial({ map: monitorTex })
     );
-    podScreen.position.set(0, 2.75, 0.61);
+    // Pushed clear of the crown cylinder surface (was intersecting it)
+    podScreen.position.set(0, 2.75, 0.665);
     podGroup.add(podScreen);
 
     // Animated Cryo Glass Capsule Door
@@ -472,15 +492,15 @@ export function buildLabWorld(
   // =========================================================================
   const floatingSpecimens: THREE.Group[] = [];
   const tankLiquidMat = new THREE.MeshStandardMaterial({
-    color: 0x1ee69a,
-    emissive: 0x0b7a52,
+    color: theme.tankLiquid,
+    emissive: theme.tankEmissive,
     emissiveIntensity: 0.85,
     transparent: true,
     opacity: 0.42,
     roughness: 0.12,
   });
   const specimenMat = new THREE.MeshStandardMaterial({
-    color: 0x7c3e44,
+    color: theme.specimenTint,
     roughness: 0.65,
   });
 
@@ -500,6 +520,7 @@ export function buildLabWorld(
   const isWallCell = (gx: number, gz: number): boolean =>
     gx < 0 || gz < 0 || gx >= gridSize || gz >= gridSize || layout.cells[gz][gx] === 'wall';
 
+  let deskCount = 0;
   for (let z = 0; z < gridSize; z++) {
     for (let x = 0; x < gridSize; x++) {
       if (layout.cells[z][x] !== 'lab-room') continue;
@@ -638,18 +659,10 @@ export function buildLabWorld(
           tray.position.set(0.32, 0.895, 0.06);
           desk.add(tray);
 
-          for (let v = 0; v < 3; v++) {
-            const vial = new THREE.Mesh(
-              new THREE.CylinderGeometry(0.035, 0.035, 0.16, 8),
-              new THREE.MeshStandardMaterial({
-                color: v === 1 ? 0xffa502 : 0x2ed573,
-                emissive: v === 1 ? 0xa35a00 : 0x0b703d,
-                emissiveIntensity: 0.7,
-              })
-            );
-            vial.position.set(0.18 + v * 0.11, 0.96, -0.14);
-            desk.add(vial);
-          }
+          // STORY-GRADE DESK PROPS: jars, beakers, syringes & tube racks
+          // replace the old flat vial cylinders (proper meshes + PBR shading)
+          populateDeskProps(desk, theme, propMats, deskCount);
+          deskCount++;
 
           root.add(desk);
           const halfW = edge.dx === 0 ? 0.76 : 0.42;
@@ -667,10 +680,12 @@ export function buildLabWorld(
   }
 
   // =========================================================================
-  // UPGRADED OPENABLE BIO-SHELVES
+  // UPGRADED OPENABLE BIO-SHELVES — interior tiers stocked with proper
+  // multi-part 3D props (specimen jars, microscopes, racks, beakers, drums)
+  // instead of flat boxes. Prop MEANING follows the active LOCATION theme.
   // =========================================================================
   const shelves = new Map<string, ShelfVisual>();
-  for (const s of layout.shelves) {
+  layout.shelves.forEach((s, shelfIdx) => {
     const g = new THREE.Group();
     g.position.set(s.x, 0, s.z);
     g.rotation.y = s.rotY;
@@ -748,13 +763,8 @@ export function buildLabWorld(
     statusLight.position.set(0, 2.13, 0.34);
     g.add(statusLight);
 
-    // Lower shelf medical crate
-    const crate = new THREE.Mesh(
-      new THREE.BoxGeometry(0.54, 0.28, 0.38),
-      new THREE.MeshStandardMaterial({ color: 0x2f4f4f, roughness: 0.6 })
-    );
-    crate.position.set(-0.28, 0.85, 0);
-    g.add(crate);
+    // Lower shelf tier: a full set of quality lab props (theme-flavored)
+    populatePropTier(g, theme, propMats, 0.71, shelfIdx, shelfIdx);
 
     let keyMesh: THREE.Group | null = null;
     if (s.hasKey) {
@@ -777,19 +787,14 @@ export function buildLabWorld(
       keyMesh.add(card, stripe);
       g.add(keyMesh);
     } else {
-      const vialMat = new THREE.MeshStandardMaterial({
-        color: 0x38bdf8,
-        emissive: 0x0ea5e9,
-        emissiveIntensity: 0.5,
-      });
-      for (let v = -1; v <= 1; v++) {
-        const vial = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.05, 0.05, 0.25, 8),
-          vialMat
-        );
-        vial.position.set(v * 0.24, 1.43, 0);
-        g.add(vial);
-      }
+      // Middle tier: single hero specimen jar (glowing fluid + labeled sample)
+      const heroJar = createSpecimenJar(theme, propMats, shelfIdx + 2);
+      heroJar.position.set(-0.15 + (shelfIdx % 3) * 0.18, 1.31, 0);
+      g.add(heroJar);
+
+      const petri = createPetriStack(theme, propMats);
+      petri.position.set(0.42, 1.31, -0.05);
+      g.add(petri);
     }
 
     root.add(g);
@@ -801,7 +806,7 @@ export function buildLabWorld(
       keyMesh,
       statusLight,
     });
-  }
+  });
 
   // =========================================================================
   // UPGRADED HIDING LOCKERS (with louvered vents & hazard stencil)
@@ -871,7 +876,8 @@ export function buildLabWorld(
       new THREE.BoxGeometry(1.88, 0.04, 1.06),
       cabinFloorMat
     );
-    cabinFloor.position.set(0, 0.02, 0.04);
+    // Raised 1.5cm above the lab floor plane (bottom face was exactly coplanar -> z-fight)
+    cabinFloor.position.set(0, 0.035, 0.04);
     g.add(cabinFloor);
 
     const sideL = new THREE.Mesh(
@@ -973,11 +979,12 @@ export function buildLabWorld(
     roughness: 0.34,
   });
 
+  // Top edge kept 4cm below the ceiling plane (z-fight guard with ceiling strips)
   const frameTop = new THREE.Mesh(
-    new THREE.BoxGeometry(6.1, 1.08, 0.56),
+    new THREE.BoxGeometry(6.1, 1.04, 0.56),
     wallMat
   );
-  frameTop.position.set(0, 3.36, 0);
+  frameTop.position.set(0, 3.34, 0);
   exitGroup.add(frameTop);
 
   // Left & Right bunker flank walls sealing the 6m cell around the 2.8m blast door opening
@@ -1025,13 +1032,14 @@ export function buildLabWorld(
   exitSignBack.position.set(0, 3.04, 0.295);
   exitGroup.add(exitSignBack);
 
+  // Sign plane floats 4cm clear of the backing plate (was 5mm -> z-fighting "exit panel")
   const exitSign = new THREE.Mesh(
     new THREE.PlaneGeometry(2.5, 0.52),
     new THREE.MeshBasicMaterial({
-      map: createSignTexture('EXIT AIRLOCK', '#2ed573', 'DUAL BIO-AUTH REQUIRED'),
+      map: createSignTexture('EXIT AIRLOCK', '#2ed573', theme.exitSignSub),
     })
   );
-  exitSign.position.set(0, 3.04, 0.315);
+  exitSign.position.set(0, 3.04, 0.355);
   exitGroup.add(exitSign);
 
   // Detailed Biometric Scanner Pedestals
@@ -1083,13 +1091,14 @@ export function buildLabWorld(
       layout.lights.length
     );
     layout.lights.forEach((lf, idx) => {
-      dummy.position.set(lf.x, wallHeight - 0.04, lf.z);
+      // Housing top kept below the ceiling plane to avoid coplanar z-fighting
+      dummy.position.set(lf.x, wallHeight - 0.075, lf.z);
       dummy.rotation.set(0, 0, 0);
       dummy.updateMatrix();
       housingInst.setMatrixAt(idx, dummy.matrix);
 
       const tubeMat = new THREE.MeshBasicMaterial({
-        color: 0xbef2ff,
+        color: theme.lightTubeColor,
       });
       const fixture = new THREE.Mesh(fixtureGeo, tubeMat);
       fixture.position.set(lf.x, wallHeight - 0.09, lf.z);
