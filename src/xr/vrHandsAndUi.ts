@@ -737,6 +737,15 @@ export class VrSpatialUi {
     this.group.position.copy(camPos).addScaledVector(fwd, dist);
     this.group.position.y = Math.max(1.35, camPos.y - 0.1);
     this.group.lookAt(camPos.x, this.group.position.y, camPos.z);
+
+    // Portrait phones have a narrow horizontal FOV — park the live controller
+    // demo BELOW the panel there instead of beside it (keeps it on-screen).
+    const portrait = camera.aspect < 1.0;
+    this.demo.group.position.set(
+      portrait ? 0 : PANEL_W / 2 + 0.62,
+      portrait ? -PANEL_H / 2 - 0.62 : 0.1,
+      0.28
+    );
   }
 
   public positionInFrontOfCamera(
