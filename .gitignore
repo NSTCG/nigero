@@ -1,0 +1,18 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+
+# Local publish state (here.now)
+.herenow/
+
+# Logs & OS
+*.log
+.DS_Store
+Thumbs.db
+
+# Test artifacts
+__screenshots__/
+test-results/
+playwright-report/

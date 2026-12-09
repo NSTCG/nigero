@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <title>PROJECT LAZARUS // Bio-Lab Escape</title>
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="game-canvas"></canvas>
+
+      <!-- Minimal Diegetic Gameplay HUD (All Menus / Lobby / End Cards use Unified 3D Spatial UI) -->
+      <div id="hud" class="hidden">
+        <div id="terror-vignette" class="terror-vignette"></div>
+
+        <div class="hud-top">
+          <div class="hud-chip team-chip">
+            <span class="label">SQUAD</span>
+            <span id="hud-team-name" class="value">ALPHA</span>
+            <span class="sep">|</span>
+            <span class="label">SECTOR</span>
+            <span id="hud-level" class="value">01</span>
+          </div>
+
+          <div class="hud-chip timer-chip" id="hud-timer-box">
+            <span class="label">PURGE IN</span>
+            <span id="hud-timer" class="value timer-value">08:00</span>
+          </div>
+
+          <div class="hud-actions">
+            <button id="btn-fullscreen" class="hud-btn" title="Toggle Fullscreen Landscape">
+              ⛶ FULL
+            </button>
+            <button id="btn-watch-toggle" class="hud-btn" title="Raise / Lower Bio-Watch (Q / Tab)">
+              🗺 WATCH
+            </button>
+            <button id="btn-pause" class="hud-btn" title="Pause / Menu (Esc)">
+              ☰ MENU
+            </button>
+          </div>
+        </div>
+
+        <div class="hud-objectives">
+          <div class="obj-item" id="obj-key">
+            <span class="dot"></span>
+            <span id="obj-key-text">SEARCH SHELVES FOR BIO-KEY</span>
+          </div>
+          <div class="obj-item" id="obj-exit">
+            <span class="dot"></span>
+            <span id="obj-exit-text">EXIT DOOR: UNDISCOVERED</span>
+          </div>
+          <div class="obj-item hidden" id="obj-monster-enraged">
+            <span class="dot danger"></span>
+            <span>SPECIMEN ENRAGED — CHASE SPEED INCREASED!</span>
+          </div>
+        </div>
+
+        <div id="hud-toast" class="hud-toast hidden"></div>
+        <div id="split-divider" class="hidden"></div>
+
+        <!-- Player Panels -->
+        <div id="p1-hud" class="player-hud left">
+          <div class="player-tag">
+            <span id="p1-badge">P1</span>
+            <span id="p1-status" class="status-ok">ALIVE</span>
+          </div>
+          <div id="p1-prompt" class="interact-prompt hidden"></div>
+          <div id="p1-progress-wrap" class="progress-wrap hidden">
+            <div id="p1-progress-label" class="progress-label">SCANNING...</div>
+            <div class="progress-bar"><div id="p1-progress-fill" class="progress-fill"></div></div>
+          </div>
+          <div id="p1-hiding-vignette" class="hiding-vignette hidden">
+            <span>HIDING IN LOCKER — PRESS INTERACT TO EXIT</span>
+          </div>
+          <div id="p1-downed-overlay" class="downed-overlay hidden">
+            <div class="downed-title">CRITICAL INJURY!</div>
+            <div id="p1-bleed-timer" class="downed-sub">WAITING FOR REVIVE: 25s</div>
+          </div>
+        </div>
+
+        <div id="p2-hud" class="player-hud right hidden">
+          <div class="player-tag">
+            <span id="p2-badge">P2</span>
+            <span id="p2-status" class="status-ok">ALIVE</span>
+          </div>
+          <div id="p2-prompt" class="interact-prompt hidden"></div>
+          <div id="p2-progress-wrap" class="progress-wrap hidden">
+            <div id="p2-progress-label" class="progress-label">SCANNING...</div>
+            <div class="progress-bar"><div id="p2-progress-fill" class="progress-fill"></div></div>
+          </div>
+          <div id="p2-hiding-vignette" class="hiding-vignette hidden">
+            <span>HIDING IN LOCKER — PRESS INTERACT TO EXIT</span>
+          </div>
+          <div id="p2-downed-overlay" class="downed-overlay hidden">
+            <div class="downed-title">CRITICAL INJURY!</div>
+            <div id="p2-bleed-timer" class="downed-sub">WAITING FOR REVIVE: 25s</div>
+          </div>
+        </div>
+
+        <div id="crosshair-p1" class="crosshair"></div>
+        <div id="crosshair-p2" class="crosshair hidden"></div>
+
+        <!-- Mobile Touch Controls (Free-Floating Left/Right Half Joysticks, Zero Overlap) -->
+        <div id="mobile-controls" class="hidden">
+          <div class="touch-buttons">
+            <button id="touch-btn-interact" class="touch-action-btn primary">INTERACT</button>
+            <button id="touch-btn-revive" class="touch-action-btn danger hidden">REVIVE</button>
+            <button id="touch-btn-watch" class="touch-action-btn secondary">WATCH</button>
+          </div>
+          <div id="touch-joystick-zone" class="touch-joystick-zone">
+            <div id="left-joystick-base" class="joystick-base">
+              <span class="pad-arrow pad-up">▲</span>
+              <span class="pad-arrow pad-down">▼</span>
+              <span class="pad-arrow pad-left">◀</span>
+              <span class="pad-arrow pad-right">▶</span>
+              <span class="pad-caption">MOVE</span>
+              <div id="joystick-knob" class="joystick-knob"></div>
+            </div>
+          </div>
+          <div id="touch-right-joystick-zone" class="touch-right-joystick-zone">
+            <div id="right-joystick-base" class="joystick-base right-base">
+              <span id="right-pad-caption" class="pad-caption">TURN</span>
+              <div id="right-joystick-knob" class="joystick-knob"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
