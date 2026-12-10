@@ -1545,6 +1545,13 @@ class LabEscapeGame {
           // (pause keeps the player's current aim).
           if (this.phase !== 'paused') {
             localP.pitch = 0;
+            // updateVisuals above already applied the OLD pitch to the
+            // camera; refresh it now or the panel anchors along the stale
+            // death-cam direction and floats high once the view levels.
+            if (!this.inXr) {
+              localP.camera.rotation.set(0, localP.yaw, 0);
+              localP.camera.updateMatrixWorld(true);
+            }
           }
           // Anchor the UI exactly in the current view + heading plate above it
           this.vrUi.anchorInHub(localP.camera);

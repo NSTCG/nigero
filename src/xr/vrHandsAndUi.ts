@@ -2112,7 +2112,12 @@ export class VrSpatialUi {
 
   // ---- GAME OVER ----
 
-  /** Dedicated leaderboard card — its own fitted space, never a stretched bg. */
+  /**
+   * Dedicated leaderboard card — its own fitted, clearly-boxed space.
+   * The fill MUST contrast with the panel glass behind it and the border
+   * must read at a glance, otherwise the entries look smeared across the
+   * background instead of sitting inside a box.
+   */
   private drawLeaderboardCard(
     entries: LeaderboardEntry[],
     x: number,
@@ -2122,11 +2127,17 @@ export class VrSpatialUi {
     maxEntries: number
   ): void {
     const ctx = this.backingCtx;
-    ctx.fillStyle = 'rgba(11, 22, 31, 0.8)';
+    // Solid distinct box (panel glass is near-black; this is visibly lighter teal-slate)
+    ctx.fillStyle = 'rgba(16, 36, 48, 0.98)';
     roundRectPath(ctx, x, y, w, h, 14);
     ctx.fill();
-    ctx.strokeStyle = 'rgba(57, 229, 198, 0.28)';
-    ctx.lineWidth = 2;
+    ctx.strokeStyle = 'rgba(57, 229, 198, 0.7)';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+    // Inner hairline frame so the box reads even at small sizes
+    ctx.strokeStyle = 'rgba(57, 229, 198, 0.22)';
+    ctx.lineWidth = 1.5;
+    roundRectPath(ctx, x + 6, y + 6, w - 12, h - 12, 10);
     ctx.stroke();
     drawFittedText(
       ctx,
@@ -2138,6 +2149,13 @@ export class VrSpatialUi {
       '#39e5c6',
       { weight: '800', minPx: 11 }
     );
+    // Header rule separating title from entries
+    ctx.strokeStyle = 'rgba(57, 229, 198, 0.45)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(x + 16, y + 42);
+    ctx.lineTo(x + w - 16, y + 42);
+    ctx.stroke();
     const top = entries.slice(0, maxEntries);
     if (top.length === 0) {
       drawFittedText(
@@ -2153,17 +2171,33 @@ export class VrSpatialUi {
       return;
     }
     top.forEach((e, idx) => {
+      const rowY = y + 58 + idx * 34;
+      // Alternating row bands inside the box
+      if (idx % 2 === 1) {
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.05)';
+        roundRectPath(ctx, x + 10, rowY - 14, w - 20, 29, 8);
+        ctx.fill();
+      }
       const nm = e.teamName.slice(0, 14).padEnd(15, ' ');
       drawFittedText(
         ctx,
         `${idx + 1}. ${nm} ${formatTimeMs(e.bestLevelTimeMs)} (${e.levelsCleared})`,
         x + 18,
-        y + 58 + idx * 34,
+        rowY,
         w - 36,
         16,
         idx === 0 ? '#ffd166' : '#e6f2f5',
         { weight: '700', family: MONO_FONT, minPx: 10 }
       );
+      // Row separator (except after the last shown entry)
+      if (idx < top.length - 1) {
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.09)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(x + 14, rowY + 17);
+        ctx.lineTo(x + w - 14, rowY + 17);
+        ctx.stroke();
+      }
     });
   }
 
