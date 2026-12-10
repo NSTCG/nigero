@@ -299,8 +299,10 @@ export class UiHeadingPlate {
         map: this.texture,
         transparent: true,
         depthWrite: false,
+        depthTest: false,
       })
     );
+    this.mesh.renderOrder = 4995;
     this.mesh.visible = false;
     this.draw('NIGERO', 'BIO-LAB ESCAPE // THE LAST TWO SUBJECTS', '#39e5c6');
   }

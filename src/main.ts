@@ -253,6 +253,25 @@ class LabEscapeGame {
     ) => {
       this.peerInputCode = code.toUpperCase();
     };
+    (window as unknown as Record<string, unknown>).__uiDebug = () => {
+      const lp = this.players[this.localPlayerIndex];
+      return {
+        phase: this.phase,
+        portrait: this.vrUi.isPortrait,
+        groupVisible: this.vrUi.group.visible,
+        groupPos: this.vrUi.group.position
+          .toArray()
+          .map((n) => Number(n.toFixed(3))),
+        camPos: lp
+          ? lp.camera.position.toArray().map((n) => Number(n.toFixed(3)))
+          : null,
+        camFov: lp ? lp.camera.fov : 0,
+        camAspect: lp ? Number(lp.camera.aspect.toFixed(3)) : 0,
+        winW: window.innerWidth,
+        winH: window.innerHeight,
+        ui: this.vrUi.debugButtonInfo(),
+      };
+    };
 
     window.addEventListener('resize', this.handleResize);
     const unlockOnce = () => {
@@ -487,7 +506,9 @@ class LabEscapeGame {
         saved === 'horror' ||
         saved === 'medium' ||
         saved === 'bright' ||
-        saved === 'ultra'
+        saved === 'ultra' ||
+        saved === 'blaze' ||
+        saved === 'solar'
       ) {
         return saved;
       }
@@ -529,6 +550,22 @@ class LabEscapeGame {
           fogDensity: 0.012,
           flashMul: 2.0,
         };
+      case 'blaze':
+        return {
+          exposure: 2.62,
+          ambientColor: 0xb4d8e8,
+          ambientIntensity: 2.55,
+          fogDensity: 0.008,
+          flashMul: 2.35,
+        };
+      case 'solar':
+        return {
+          exposure: 3.25,
+          ambientColor: 0xd2e9f4,
+          ambientIntensity: 3.15,
+          fogDensity: 0.004,
+          flashMul: 2.8,
+        };
       case 'horror':
       default:
         return {
@@ -542,7 +579,14 @@ class LabEscapeGame {
   }
 
   private cycleBrightness(): void {
-    const order: BrightnessPreset[] = ['horror', 'medium', 'bright', 'ultra'];
+    const order: BrightnessPreset[] = [
+      'horror',
+      'medium',
+      'bright',
+      'ultra',
+      'blaze',
+      'solar',
+    ];
     this.brightness =
       order[(order.indexOf(this.brightness) + 1) % order.length];
     try {
@@ -556,11 +600,15 @@ class LabEscapeGame {
 
   private applyBrightnessSetting(): void {
     const cfg = this.getBrightnessConfig();
-    this.renderer.toneMappingExposure = cfg.exposure;
+    // MOBILE BOOST: phone screens read darker than monitors — lift exposure &
+    // ambient on touch devices so every preset (even ULTRA) stays readable.
+    const mobileMul = this.mobileUi ? 1.22 : 1.0;
+    this.renderer.toneMappingExposure = cfg.exposure * mobileMul;
     if (this.world?.ambientLight) {
       // Ambient tint follows the active LOCATION theme
       this.world.ambientLight.color.setHex(this.theme.ambientColor);
-      this.world.ambientLight.intensity = cfg.ambientIntensity;
+      this.world.ambientLight.intensity =
+        cfg.ambientIntensity * (this.mobileUi ? 1.12 : 1.0);
     }
     if (
       this.scene.fog instanceof THREE.FogExp2 &&
@@ -1420,6 +1468,11 @@ class LabEscapeGame {
     if (this.isUiPhase()) {
       const localP = this.players[this.localPlayerIndex];
 
+      // ---- RESPONSIVE UI: adapt the spatial UI grid to the live screen ----
+      this.vrUi.setViewportAspect(
+        window.innerWidth / Math.max(1, window.innerHeight)
+      );
+
       // ---- SKY-SPHERE HUB: the world dissolves into the star-field deck ----
       this.hub.setVisible(true);
       this.headingPlate.setVisible(true);
@@ -1442,12 +1495,24 @@ class LabEscapeGame {
           localP.fpRightHand.root.visible = false;
         }
         if (this.vrUiNeedsReposition) {
-          // Anchor the UI + dark heading plate at a fixed spot in the sky sphere
+          // Level the view on menu / end screens so the hub frames cleanly
+          // (pause keeps the player's current aim).
+          if (this.phase !== 'paused') {
+            localP.pitch = 0;
+          }
+          // Anchor the UI exactly in the current view + heading plate above it
           this.vrUi.anchorInHub(localP.camera);
           this.headingPlate.mesh.position
             .copy(this.vrUi.group.position)
-            .add(new THREE.Vector3(0, 1.28, 0));
+            .add(
+              new THREE.Vector3(0, this.vrUi.headingOffsetY, 0).applyQuaternion(
+                this.vrUi.group.quaternion
+              )
+            );
           this.headingPlate.mesh.quaternion.copy(this.vrUi.group.quaternion);
+          this.headingPlate.mesh.scale.setScalar(
+            this.vrUi.isPortrait ? 0.74 : 1
+          );
           this.vrUiNeedsReposition = false;
         }
         this.hub.update(dt, nowMs, localP.x, localP.z);

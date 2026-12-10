@@ -13,8 +13,8 @@ export type TurnMode = 'smooth' | 'snap' | 'off';
 export interface VrActionButton {
   id: string;
   label: string;
-  x: number; // 0..1024 design grid
-  y: number; // 0..640 design grid
+  x: number; // design-grid units
+  y: number;
   w: number;
   h: number;
   variant?: 'primary' | 'secondary' | 'danger' | 'active' | 'ghost';
@@ -280,16 +280,25 @@ export class VrHandsController {
 }
 
 // ============================================================================
-// UNIFIED 3D SPATIAL UI — TRUE 3D BUTTONS THAT POP FORWARD ON SELECTION
+// UNIFIED 3D SPATIAL UI — RESPONSIVE, TRUE-3D BUTTONS THAT POP ON SELECTION
 // ---------------------------------------------------------------------------
-// Renders inside the sky-sphere hub (see hubEnvironment.ts) for BOTH WebXR and
-// non-VR PC/Mobile. Every button is its own mesh with a canvas face; hovering
-// pops it toward the viewer with a glow. Modern, minimal, diegetic.
+// Renders inside the sky-sphere hub for BOTH WebXR and non-VR PC/Mobile.
+// RESPONSIVE: the design grid adapts to the viewer's screen aspect —
+//   • landscape (aspect >= 0.85): 1024x640 wide two-column layout
+//   • portrait  (aspect <  0.85): 720x1240 tall single-column layout
+// Every text draw is measure-fitted (shrink-then-ellipsize) so NOTHING
+// overflows its button/card/canvas bounds at any screen size.
 // Screens: Lobby / Pause / Level Complete / Game Over / Tutorial / Keyboard.
 // ============================================================================
 
 export type SpatialPhase = GamePhase | 'escaping';
-export type BrightnessPreset = 'horror' | 'medium' | 'bright' | 'ultra';
+export type BrightnessPreset =
+  | 'horror'
+  | 'medium'
+  | 'bright'
+  | 'ultra'
+  | 'blaze'
+  | 'solar';
 
 export interface SpatialUiState {
   teamName: string;
@@ -325,21 +334,119 @@ const KEY_ROWS = [
   ['Z', 'X', 'C', 'V', 'B', 'N', 'M', 'SPACE', 'BACK', 'DONE'],
 ];
 
-/** Design grid -> world scale (panel is 2.5m wide). */
-const UI_SCALE = 2.5 / 1024;
-const PANEL_W = 1024 * UI_SCALE;
-const PANEL_H = 640 * UI_SCALE;
+// ---- Responsive design grids ------------------------------------------------
+interface DesignGrid {
+  designW: number;
+  designH: number;
+  worldW: number;
+}
+const LANDSCAPE_GRID: DesignGrid = { designW: 1024, designH: 640, worldW: 2.5 };
+const PORTRAIT_GRID: DesignGrid = { designW: 720, designH: 1240, worldW: 1.9 };
+const PORTRAIT_ASPECT_THRESHOLD = 0.85;
 
-interface UiButtonMesh {
-  def: VrActionButton;
-  mesh: THREE.Mesh;
-  canvas: HTMLCanvasElement;
-  ctx: CanvasRenderingContext2D;
-  texture: THREE.CanvasTexture;
-  baseZ: number;
-  pop: number;
-  targetPop: number;
-  hoverDrawn: boolean;
+const UI_FONT = '"Segoe UI", system-ui, -apple-system, sans-serif';
+const MONO_FONT = 'ui-monospace, "Cascadia Mono", Consolas, monospace';
+
+// ---- Measure-based text fitting (never overflow) ----------------------------
+function fitFontSize(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number,
+  startPx: number,
+  weight: string,
+  family: string,
+  minPx: number
+): number {
+  let px = startPx;
+  while (px > minPx) {
+    ctx.font = `${weight} ${px}px ${family}`;
+    if (ctx.measureText(text).width <= maxWidth) break;
+    px -= 1;
+  }
+  return px;
+}
+
+function truncateToWidth(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number
+): string {
+  if (ctx.measureText(text).width <= maxWidth) return text;
+  let t = text;
+  while (t.length > 1 && ctx.measureText(`${t}…`).width > maxWidth) {
+    t = t.slice(0, -1);
+  }
+  return `${t}…`;
+}
+
+/** Draws text guaranteed to fit maxWidth (shrink font, then ellipsize). */
+function drawFittedText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  x: number,
+  y: number,
+  maxWidth: number,
+  startPx: number,
+  color: string,
+  opts: {
+    weight?: string;
+    family?: string;
+    align?: CanvasTextAlign;
+    minPx?: number;
+  } = {}
+): void {
+  const {
+    weight = '700',
+    family = UI_FONT,
+    align = 'left',
+    minPx = Math.max(9, startPx * 0.5),
+  } = opts;
+  const px = fitFontSize(ctx, text, maxWidth, startPx, weight, family, minPx);
+  ctx.font = `${weight} ${px}px ${family}`;
+  ctx.fillStyle = color;
+  ctx.textAlign = align;
+  ctx.textBaseline = 'middle';
+  ctx.fillText(truncateToWidth(ctx, text, maxWidth), x, y);
+}
+
+/** Word-wraps text to maxWidth; hard-splits single words that still overflow. */
+function wrapTextToWidth(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number,
+  font: string
+): string[] {
+  ctx.font = font;
+  const safeWords: string[] = [];
+  for (const w of text.split(' ')) {
+    if (ctx.measureText(w).width > maxWidth) {
+      let piece = '';
+      for (const ch of w) {
+        if (piece && ctx.measureText(piece + ch).width > maxWidth) {
+          safeWords.push(piece);
+          piece = ch;
+        } else {
+          piece += ch;
+        }
+      }
+      if (piece) safeWords.push(piece);
+    } else {
+      safeWords.push(w);
+    }
+  }
+  const lines: string[] = [];
+  let line = '';
+  for (const w of safeWords) {
+    const test = line ? `${line} ${w}` : w;
+    if (line && ctx.measureText(test).width > maxWidth) {
+      lines.push(line);
+      line = w;
+    } else {
+      line = test;
+    }
+  }
+  if (line) lines.push(line);
+  return lines;
 }
 
 function roundRectPath(
@@ -365,7 +472,7 @@ function roundRectPath(
 }
 
 /**
- * Live-animated 6DOF controller demonstration for the VR tutorial card.
+ * Live-animated 6DoF controller demonstration for the VR tutorial card.
  * Cycles through input-profile actions: move stick, snap-turn stick,
  * trigger pull (with laser), and menu button press.
  */
@@ -395,13 +502,18 @@ export class VrControllerDemo {
   constructor() {
     const plastic = new THREE.MeshStandardMaterial({
       color: 0x2a3138,
-      metalness:0.25,
+      metalness: 0.25,
       roughness: 0.55,
+      // Slight self-illumination: the hub is unlit, keep the demo readable
+      emissive: 0x2a3138,
+      emissiveIntensity: 0.6,
     });
     const plasticLight = new THREE.MeshStandardMaterial({
       color: 0x3d464f,
       metalness: 0.3,
       roughness: 0.45,
+      emissive: 0x3d464f,
+      emissiveIntensity: 0.6,
     });
     this.ringMat = new THREE.MeshStandardMaterial({
       color: 0x1a2128,
@@ -536,6 +648,25 @@ export class VrControllerDemo {
     this.group.add(caption);
 
     this.group.scale.setScalar(1.55);
+
+    // The demo floats beside / in front of the on-top UI panel: render it in
+    // the overlay pass (after the panel) with back-to-front transparent
+    // sorting so it is never hidden by panel geometry.
+    this.group.traverse((o) => {
+      o.renderOrder = 5030;
+      const m = (o as THREE.Mesh).material as
+        | THREE.Material
+        | THREE.Material[]
+        | undefined;
+      if (!m) return;
+      const list = Array.isArray(m) ? m : [m];
+      for (const mat of list) {
+        mat.transparent = true;
+        mat.depthTest = false;
+        mat.depthWrite = false;
+        mat.needsUpdate = true;
+      }
+    });
   }
 
   private drawCaption(text: string): void {
@@ -549,11 +680,12 @@ export class VrControllerDemo {
     ctx.strokeStyle = 'rgba(57, 229, 198, 0.55)';
     ctx.lineWidth = 3;
     ctx.stroke();
-    ctx.fillStyle = '#d9f4ee';
-    ctx.font = 'bold 26px "Segoe UI", system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(text, c.width / 2, c.height / 2 + 1);
+    drawFittedText(ctx, text, c.width / 2, c.height / 2 + 1, c.width - 36, 26, '#d9f4ee', {
+      weight: '700',
+      family: UI_FONT,
+      align: 'center',
+      minPx: 14,
+    });
     this.captionTex.needsUpdate = true;
   }
 
@@ -617,13 +749,37 @@ export class VrControllerDemo {
   }
 }
 
+interface UiButtonMesh {
+  def: VrActionButton;
+  mesh: THREE.Mesh;
+  canvas: HTMLCanvasElement;
+  ctx: CanvasRenderingContext2D;
+  texture: THREE.CanvasTexture;
+  baseZ: number;
+  pop: number;
+  targetPop: number;
+  hoverDrawn: boolean;
+}
+
 export class VrSpatialUi {
   public readonly group = new THREE.Group();
   private readonly panelMesh: THREE.Mesh;
+  private readonly depthPlate: THREE.Mesh;
   private readonly backingCanvas: HTMLCanvasElement;
   private readonly backingCtx: CanvasRenderingContext2D;
   private readonly backingTex: THREE.CanvasTexture;
   private readonly raycaster = new THREE.Raycaster();
+
+  // ---- Responsive grid state ----
+  private designW = LANDSCAPE_GRID.designW;
+  private designH = LANDSCAPE_GRID.designH;
+  private uiScale = LANDSCAPE_GRID.worldW / LANDSCAPE_GRID.designW;
+  private worldW = LANDSCAPE_GRID.worldW;
+  private worldH =
+    LANDSCAPE_GRID.designH * (LANDSCAPE_GRID.worldW / LANDSCAPE_GRID.designW);
+  public isPortrait = false;
+  /** World-space offset of the hub heading plate above the panel center. */
+  public headingOffsetY = 1.28;
 
   private buttons: VrActionButton[] = [];
   private buttonMeshes: UiButtonMesh[] = [];
@@ -643,39 +799,46 @@ export class VrSpatialUi {
 
   constructor() {
     this.backingCanvas = document.createElement('canvas');
-    this.backingCanvas.width = 1024;
-    this.backingCanvas.height = 640;
+    this.backingCanvas.width = this.designW;
+    this.backingCanvas.height = this.designH;
     this.backingCtx = this.backingCanvas.getContext('2d')!;
     this.backingTex = new THREE.CanvasTexture(this.backingCanvas);
     this.backingTex.colorSpace = THREE.SRGBColorSpace;
 
     this.panelMesh = new THREE.Mesh(
-      new THREE.PlaneGeometry(PANEL_W, PANEL_H),
+      new THREE.PlaneGeometry(this.worldW, this.worldH),
       new THREE.MeshBasicMaterial({
         map: this.backingTex,
         transparent: true,
         side: THREE.DoubleSide,
+        // Hub UI is a menu overlay: always drawn ON TOP of the hub world
+        // (depth interaction with the star-field stack caused clipped UI).
+        depthTest: false,
+        depthWrite: false,
       })
     );
     this.panelMesh.frustumCulled = false;
+    this.panelMesh.renderOrder = 5000;
     this.group.add(this.panelMesh);
 
     // Soft depth plate behind the panel for a layered "glass slab" look
-    const depthPlate = new THREE.Mesh(
-      new THREE.PlaneGeometry(PANEL_W + 0.14, PANEL_H + 0.14),
+    this.depthPlate = new THREE.Mesh(
+      new THREE.PlaneGeometry(this.worldW + 0.14, this.worldH + 0.14),
       new THREE.MeshBasicMaterial({
         color: 0x040a10,
         transparent: true,
         opacity: 0.55,
         side: THREE.DoubleSide,
         depthWrite: false,
+        depthTest: false,
       })
     );
-    depthPlate.position.z = -0.03;
-    this.group.add(depthPlate);
+    this.depthPlate.position.z = -0.03;
+    this.depthPlate.renderOrder = 4990;
+    this.group.add(this.depthPlate);
 
-    // Tutorial controller demo anchored beside the panel
-    this.demo.group.position.set(PANEL_W / 2 + 0.62, 0.1, 0.28);
+    // Tutorial controller demo anchored beside (landscape) / below (portrait)
+    this.demo.group.position.set(this.worldW / 2 + 0.62, 0.1, 0.28);
     this.demo.group.visible = false;
     this.group.add(this.demo.group);
 
@@ -694,15 +857,77 @@ export class VrSpatialUi {
         map: this.promptTex,
         transparent: true,
         depthWrite: false,
+        depthTest: false,
       })
     );
+    this.hudPromptMesh.renderOrder = 6000;
     this.hudPromptMesh.visible = false;
+  }
+
+  // ------------------------------------------------------------------
+  // RESPONSIVE MODE SWITCHING
+  // ------------------------------------------------------------------
+
+  /**
+   * Called with the viewer's screen aspect (non-VR: window aspect; VR: the
+   * reference camera aspect, which covers phone-in-VR / Cardboard too).
+   * Switches between the landscape & portrait design grids and reflows.
+   */
+  public setViewportAspect(aspect: number): void {
+    const wantPortrait = aspect < PORTRAIT_ASPECT_THRESHOLD;
+    if (wantPortrait === this.isPortrait) return;
+
+    this.isPortrait = wantPortrait;
+    const grid = wantPortrait ? PORTRAIT_GRID : LANDSCAPE_GRID;
+    this.designW = grid.designW;
+    this.designH = grid.designH;
+    this.uiScale = grid.worldW / grid.designW;
+    this.worldW = grid.worldW;
+    this.worldH = grid.designH * this.uiScale;
+    this.headingOffsetY = this.worldH / 2 + (wantPortrait ? 0.42 : 0.5);
+
+    // Refit canvas + geometry to the new grid
+    this.backingCanvas.width = this.designW;
+    this.backingCanvas.height = this.designH;
+    this.panelMesh.geometry.dispose();
+    this.panelMesh.geometry = new THREE.PlaneGeometry(this.worldW, this.worldH);
+    this.depthPlate.geometry.dispose();
+    this.depthPlate.geometry = new THREE.PlaneGeometry(
+      this.worldW + 0.14,
+      this.worldH + 0.14
+    );
+
+    this.lastLayoutKey = '';
   }
 
   public setScreen(screen: 'main' | 'tutorial'): void {
     this.screen = screen;
     this.lastLayoutKey = '';
   }
+
+  /** Debug/automation hook: button layout ground truth. */
+  public debugButtonInfo(): {
+    count: number;
+    ids: string[];
+    backingW: number;
+    backingH: number;
+    worldW: number;
+    worldH: number;
+    firstYs: number[];
+    lastYs: number[];
+  } {
+    return {
+      count: this.buttonMeshes.length,
+      ids: this.buttons.map((b) => b.id),
+      backingW: this.backingCanvas.width,
+      backingH: this.backingCanvas.height,
+      worldW: Number(this.worldW.toFixed(3)),
+      worldH: Number(this.worldH.toFixed(3)),
+      firstYs: this.buttons.slice(0, 4).map((b) => b.y),
+      lastYs: this.buttons.slice(-4).map((b) => b.y),
+    };
+  }
+
 
   public setAlwaysOnTop(onTop: boolean): void {
     const mat = this.panelMesh.material as THREE.MeshBasicMaterial;
@@ -714,38 +939,43 @@ export class VrSpatialUi {
   }
 
   /**
-   * Anchor the whole UI rig at a fixed spot in the hub sky — computed from
-   * the camera's current view so the panel + heading are comfortably framed
-   * on any aspect (wide desktop OR narrow phone portrait).
+   * Anchor the whole UI rig exactly where the viewer is LOOKING — the panel
+   * is placed along the camera's full 3D view direction (pitch included) and
+   * billboarded back at the camera, so it can NEVER drift above/below the
+   * view (e.g. the death screen with a low or tilted camera). Distance is
+   * solved from FOV & aspect so it fits ANY screen: desktop, tablet, phone
+   * portrait or landscape.
    */
   public anchorInHub(camera: THREE.PerspectiveCamera): void {
     camera.updateWorldMatrix(true, false);
     const camPos = new THREE.Vector3().setFromMatrixPosition(camera.matrixWorld);
     const fwd = new THREE.Vector3(0, 0, -1)
       .applyQuaternion(camera.getWorldQuaternion(new THREE.Quaternion()))
-      .setY(0);
+      .normalize();
     if (fwd.lengthSq() < 0.01) fwd.set(0, 0, -1);
-    fwd.normalize();
 
     const halfV = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
-    const halfH = halfV * Math.max(0.2, camera.aspect);
-    const margin = 1.18;
-    const distW = (PANEL_W / 2 + 0.22) / halfH;
-    const distH = (PANEL_H / 2 + 1.05) / halfV;
-    const dist = Math.max(2.0, distW, distH) * margin;
+    const halfH = Math.max(0.12, halfV * Math.max(0.2, camera.aspect));
+    const distW = (this.worldW / 2 + 0.25) / halfH;
+    const distH = (this.worldH / 2 + 0.95) / halfV;
+    const dist = Math.max(2.0, distW, distH) * 1.18;
 
+    // Full view-direction placement: panel is centered in the current view no
+    // matter the camera height/pitch (fixes death-screen UI floating away).
     this.group.position.copy(camPos).addScaledVector(fwd, dist);
-    this.group.position.y = Math.max(1.35, camPos.y - 0.1);
-    this.group.lookAt(camPos.x, this.group.position.y, camPos.z);
+    // Never let a steep downward view bury the panel under the hub deck
+    this.group.position.y = Math.max(0.35, this.group.position.y);
+    this.group.lookAt(camPos);
 
-    // Portrait phones have a narrow horizontal FOV — park the live controller
-    // demo BELOW the panel there instead of beside it (keeps it on-screen).
-    const portrait = camera.aspect < 1.0;
-    this.demo.group.position.set(
-      portrait ? 0 : PANEL_W / 2 + 0.62,
-      portrait ? -PANEL_H / 2 - 0.62 : 0.1,
-      0.28
-    );
+    // Demo placement: beside the panel in landscape; floating in the panel's
+    // reserved empty bottom band in portrait (overlay pass, never clipped).
+    if (this.isPortrait) {
+      this.demo.group.position.set(0, -this.worldH / 2 + 0.42, 0.5);
+      this.demo.group.scale.setScalar(1.0);
+    } else {
+      this.demo.group.position.set(this.worldW / 2 + 0.62, 0.1, 0.28);
+      this.demo.group.scale.setScalar(1.55);
+    }
   }
 
   public positionInFrontOfCamera(
@@ -800,11 +1030,12 @@ export class VrSpatialUi {
     ctx.strokeStyle = '#39e5c6';
     ctx.lineWidth = 3;
     ctx.stroke();
-    ctx.fillStyle = '#ffffff';
-    ctx.font = 'bold 24px monospace';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(text, c.width / 2, c.height / 2);
+    drawFittedText(ctx, text, c.width / 2, c.height / 2, c.width - 40, 24, '#ffffff', {
+      weight: '700',
+      family: MONO_FONT,
+      align: 'center',
+      minPx: 12,
+    });
     this.promptTex.needsUpdate = true;
   }
 
@@ -881,7 +1112,7 @@ export class VrSpatialUi {
   }
 
   // ------------------------------------------------------------------
-  // BACKING PANEL (drawn per screen)
+  // BACKING PANEL (drawn per screen, dynamic grid size)
   // ------------------------------------------------------------------
 
   private drawBacking(
@@ -892,15 +1123,17 @@ export class VrSpatialUi {
   ): void {
     const ctx = this.backingCtx;
     const c = this.backingCanvas;
-    ctx.clearRect(0, 0, c.width, c.height);
+    const W = c.width;
+    const H = c.height;
+    ctx.clearRect(0, 0, W, H);
 
     // Glass gradient body
-    const grad = ctx.createLinearGradient(0, 0, 0, c.height);
+    const grad = ctx.createLinearGradient(0, 0, 0, H);
     grad.addColorStop(0, 'rgba(10, 17, 26, 0.94)');
     grad.addColorStop(0.5, 'rgba(7, 12, 19, 0.94)');
     grad.addColorStop(1, 'rgba(5, 9, 14, 0.94)');
     ctx.fillStyle = grad;
-    roundRectPath(ctx, 6, 6, c.width - 12, c.height - 12, 26);
+    roundRectPath(ctx, 6, 6, W - 12, H - 12, 26);
     ctx.fill();
 
     // Hairline border + accent top rule
@@ -909,7 +1142,7 @@ export class VrSpatialUi {
     ctx.stroke();
     ctx.fillStyle = accent;
     ctx.globalAlpha = 0.85;
-    ctx.fillRect(40, 10, c.width - 80, 3);
+    ctx.fillRect(40, 10, W - 80, 3);
     ctx.globalAlpha = 1;
 
     // Corner ticks
@@ -919,9 +1152,9 @@ export class VrSpatialUi {
     const t = 26;
     for (const [cx, cy, dx, dy] of [
       [22, 22, 1, 1],
-      [c.width - 22, 22, -1, 1],
-      [22, c.height - 22, 1, -1],
-      [c.width - 22, c.height - 22, -1, -1],
+      [W - 22, 22, -1, 1],
+      [22, H - 22, 1, -1],
+      [W - 22, H - 22, -1, -1],
     ] as const) {
       ctx.beginPath();
       ctx.moveTo(cx + dx * t, cy);
@@ -932,40 +1165,52 @@ export class VrSpatialUi {
     ctx.globalAlpha = 1;
 
     if (title) {
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillStyle = '#f0f7f9';
-      ctx.font = '800 40px "Segoe UI", system-ui, sans-serif';
-      ctx.fillText(title, c.width / 2, 62);
-      ctx.fillStyle = '#8ba3ad';
-      ctx.font = '600 19px "Segoe UI", system-ui, sans-serif';
-      ctx.fillText(sub, c.width / 2, 100);
+      const titleY = this.isPortrait ? 58 : 62;
+      const subY = this.isPortrait ? 94 : 100;
+      drawFittedText(ctx, title, W / 2, titleY, W - 90, this.isPortrait ? 36 : 42, '#f0f7f9', {
+        weight: '800',
+        align: 'center',
+        minPx: 18,
+      });
+      if (sub) {
+        drawFittedText(ctx, sub, W / 2, subY, W - 90, this.isPortrait ? 17 : 19, '#8ba3ad', {
+          weight: '600',
+          align: 'center',
+          minPx: 11,
+        });
+      }
       ctx.fillStyle = accent;
       ctx.globalAlpha = 0.8;
-      ctx.fillRect(c.width / 2 - 90, 118, 180, 3);
+      ctx.fillRect(W / 2 - 90, subY + 18, 180, 3);
       ctx.globalAlpha = 1;
     }
 
     // Subtle dot grid texture
     ctx.fillStyle = 'rgba(255,255,255,0.022)';
-    for (let y = 24; y < c.height - 24; y += 26) {
-      for (let x = 24; x < c.width - 24; x += 26) {
+    for (let y = 24; y < H - 24; y += 26) {
+      for (let x = 24; x < W - 24; x += 26) {
         ctx.fillRect(x, y, 2, 2);
       }
     }
 
     if (footer) {
-      ctx.fillStyle = '#68808b';
-      ctx.font = '600 16px "Segoe UI", system-ui, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText(footer, c.width / 2, c.height - 24);
+      drawFittedText(
+        ctx,
+        footer,
+        W / 2,
+        H - (this.isPortrait ? 24 : 22),
+        W - 80,
+        this.isPortrait ? 15 : 16,
+        '#68808b',
+        { weight: '600', align: 'center', minPx: 10 }
+      );
     }
 
     this.backingTex.needsUpdate = true;
   }
 
   // ------------------------------------------------------------------
-  // BUTTON FACES
+  // BUTTON FACES (measure-fitted labels — never overflow)
   // ------------------------------------------------------------------
 
   private makeButtonMesh(def: VrActionButton): UiButtonMesh {
@@ -978,19 +1223,20 @@ export class VrSpatialUi {
     texture.colorSpace = THREE.SRGBColorSpace;
 
     const mesh = new THREE.Mesh(
-      new THREE.PlaneGeometry(def.w * UI_SCALE, def.h * UI_SCALE),
+      new THREE.PlaneGeometry(def.w * this.uiScale, def.h * this.uiScale),
       new THREE.MeshBasicMaterial({
         map: texture,
         transparent: true,
         depthWrite: false,
+        depthTest: false,
       })
     );
     mesh.position.set(
-      (def.x + def.w / 2 - 512) * UI_SCALE,
-      (320 - (def.y + def.h / 2)) * UI_SCALE,
+      (def.x + def.w / 2 - this.designW / 2) * this.uiScale,
+      (this.designH / 2 - (def.y + def.h / 2)) * this.uiScale,
       0.015
     );
-    mesh.renderOrder = 20;
+    mesh.renderOrder = 5010;
 
     const bm: UiButtonMesh = {
       def,
@@ -1029,8 +1275,14 @@ export class VrSpatialUi {
       g.addColorStop(1, hovered ? '#1d5a6b' : '#154654');
     } else if (variant === 'ghost') {
       g = ctx.createLinearGradient(0, 0, 0, h);
-      g.addColorStop(0, hovered ? 'rgba(30, 48, 60, 0.7)' : 'rgba(18, 30, 40, 0.55)');
-      g.addColorStop(1, hovered ? 'rgba(22, 36, 46, 0.7)' : 'rgba(12, 22, 30, 0.55)');
+      g.addColorStop(
+        0,
+        hovered ? 'rgba(30, 48, 60, 0.7)' : 'rgba(18, 30, 40, 0.55)'
+      );
+      g.addColorStop(
+        1,
+        hovered ? 'rgba(22, 36, 46, 0.7)' : 'rgba(12, 22, 30, 0.55)'
+      );
     } else {
       g = ctx.createLinearGradient(0, 0, 0, h);
       g.addColorStop(0, hovered ? '#26455c' : '#182a38');
@@ -1056,17 +1308,16 @@ export class VrSpatialUi {
     ctx.stroke();
     ctx.shadowBlur = 0;
 
-    // Label
-    const fontSize = Math.min(
-      h * 0.42,
-      (w / Math.max(6, def.label.length)) * 1.55
-    );
+    // Label: measure-fit inside the button face (shrink, then ellipsize)
+    const maxW = w - 26;
+    const startPx = Math.min(h * 0.44, 40);
+    const px = fitFontSize(ctx, def.label, maxW, startPx, '700', UI_FONT, 15);
+    ctx.font = `700 ${px}px ${UI_FONT}`;
     ctx.fillStyle =
       variant === 'primary' ? '#03130f' : hovered ? '#ffffff' : '#dcebee';
-    ctx.font = `700 ${Math.round(fontSize)}px "Segoe UI", system-ui, sans-serif`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(def.label, w / 2, h / 2 + 1);
+    ctx.fillText(truncateToWidth(ctx, def.label, maxW), w / 2, h / 2 + 1);
 
     bm.texture.needsUpdate = true;
   }
@@ -1106,7 +1357,7 @@ export class VrSpatialUi {
     this.demo.setVisible(showTutorial);
 
     // Layout key (WITHOUT hover) — full rebuild only when content changes
-    const layoutKey = `${phase}|${showTutorial}|${state.teamName}|${state.mode}|${state.turnMode}|${state.brightness}|${state.mobileUi}|${state.xrSupported}|${state.inXr}|${state.editingField}|${state.peerRole}|${state.peerRoomCode}|${state.peerInputCode}|${state.peerStatus}|${state.peerConnected}|${state.level}|${state.goTitle}|${state.leaderboard.length}|${state.locationName}|${state.memoryCount}`;
+    const layoutKey = `${this.isPortrait}|${phase}|${showTutorial}|${state.teamName}|${state.mode}|${state.turnMode}|${state.brightness}|${state.mobileUi}|${state.xrSupported}|${state.inXr}|${state.editingField}|${state.peerRole}|${state.peerRoomCode}|${state.peerInputCode}|${state.peerStatus}|${state.peerConnected}|${state.level}|${state.goTitle}|${state.leaderboard.length}|${state.locationName}|${state.memoryCount}`;
     if (layoutKey !== this.lastLayoutKey) {
       this.lastLayoutKey = layoutKey;
       this.buttons = [];
@@ -1140,7 +1391,13 @@ export class VrSpatialUi {
     }
   }
 
+  // ---- LOBBY ----
+
   private renderLobby(state: SpatialUiState): void {
+    if (this.isPortrait) {
+      this.renderLobbyPortrait(state);
+      return;
+    }
     this.drawBacking(
       null,
       '',
@@ -1150,24 +1407,27 @@ export class VrSpatialUi {
         : 'CLICK / TAP TO SELECT — HOVER TO POP FORWARD'
     );
 
-    // Brand row inside the panel
     const ctx = this.backingCtx;
+    // Brand row
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
     ctx.fillStyle = '#f0f7f9';
-    ctx.font = '800 30px "Segoe UI", system-ui, sans-serif';
+    ctx.font = `800 30px ${UI_FONT}`;
     ctx.fillText('NIGERO', 44, 52);
     ctx.fillStyle = '#39e5c6';
     ctx.fillRect(44, 74, 118, 3);
-    ctx.fillStyle = '#8ba3ad';
-    ctx.font = '600 17px "Segoe UI", system-ui, sans-serif';
-    ctx.fillText(
+    drawFittedText(
+      ctx,
       `${state.locationName} // ${state.locationTagline}`,
       180,
-      56
+      56,
+      790,
+      17,
+      '#8ba3ad',
+      { weight: '600', minPx: 11 }
     );
 
-    // ---- Left column: identity + modes ----
+    // Team name box + edit
     ctx.fillStyle = 'rgba(14, 26, 36, 0.75)';
     roundRectPath(ctx, 40, 110, 500, 54, 12);
     ctx.fill();
@@ -1175,11 +1435,13 @@ export class VrSpatialUi {
     ctx.lineWidth = 2;
     ctx.stroke();
     ctx.fillStyle = '#8ea6b3';
-    ctx.font = 'bold 15px "Segoe UI", system-ui, sans-serif';
+    ctx.font = `bold 15px ${UI_FONT}`;
+    ctx.textAlign = 'left';
     ctx.fillText('SUBJECT PAIR', 58, 130);
-    ctx.fillStyle = '#ffffff';
-    ctx.font = 'bold 24px "Segoe UI", system-ui, sans-serif';
-    ctx.fillText(state.teamName || 'ENTER NAME...', 190, 138);
+    drawFittedText(ctx, state.teamName || 'ENTER NAME...', 190, 138, 330, 24, '#ffffff', {
+      weight: '800',
+      minPx: 13,
+    });
 
     this.buttons.push({
       id: 'ui-edit-team',
@@ -1214,7 +1476,6 @@ export class VrSpatialUi {
       });
     });
 
-    // ---- Online room panel OR options grid ----
     if (state.mode === 'coop-peer') {
       ctx.fillStyle = 'rgba(10, 22, 32, 0.85)';
       roundRectPath(ctx, 40, 300, 500, 168, 14);
@@ -1230,10 +1491,11 @@ export class VrSpatialUi {
       );
 
       if (state.peerRoomCode && state.peerRole === 'host') {
-        ctx.fillStyle = '#39e5c6';
-        ctx.font = 'bold 20px monospace';
-        ctx.textAlign = 'left';
-        ctx.fillText(`HOST CODE: ${state.peerRoomCode}`, 58, 392);
+        drawFittedText(ctx, `HOST CODE: ${state.peerRoomCode}`, 58, 392, 240, 20, '#39e5c6', {
+          weight: '800',
+          family: MONO_FONT,
+          minPx: 13,
+        });
         this.buttons.push({
           id: 'ui-peer-copy',
           label: 'COPY INVITE LINK',
@@ -1245,11 +1507,16 @@ export class VrSpatialUi {
         });
       }
 
-      ctx.fillStyle = state.peerConnected ? '#2ed573' : '#ffa502';
-      ctx.font = 'bold 15px "Segoe UI", system-ui, sans-serif';
-      ctx.textAlign = 'left';
-      const statusTxt = (state.peerStatus || 'Create a Room or enter a Code to join.').slice(0, 52);
-      ctx.fillText(statusTxt, 58, 440);
+      drawFittedText(
+        ctx,
+        (state.peerStatus || 'Create a Room or enter a Code to join.').slice(0, 64),
+        58,
+        440,
+        466,
+        15,
+        state.peerConnected ? '#2ed573' : '#ffa502',
+        { weight: '700', minPx: 10 }
+      );
     } else {
       const turnTxt =
         state.turnMode === 'snap'
@@ -1284,7 +1551,7 @@ export class VrSpatialUi {
       }
     }
 
-    // ---- Right column: leaderboard + memories ----
+    // Right column: leaderboard
     ctx.fillStyle = 'rgba(11, 22, 31, 0.8)';
     roundRectPath(ctx, 566, 110, 418, 250, 14);
     ctx.fill();
@@ -1293,7 +1560,7 @@ export class VrSpatialUi {
     ctx.stroke();
 
     ctx.fillStyle = '#39e5c6';
-    ctx.font = 'bold 18px "Segoe UI", system-ui, sans-serif';
+    ctx.font = `bold 18px ${UI_FONT}`;
     ctx.textAlign = 'left';
     ctx.fillText('FASTEST ESCAPES', 586, 140);
     this.buttons.push({
@@ -1309,44 +1576,45 @@ export class VrSpatialUi {
     const top = state.leaderboard.slice(0, 5);
     if (top.length === 0) {
       ctx.fillStyle = '#8ea6b3';
-      ctx.font = '16px "Segoe UI", system-ui, sans-serif';
+      ctx.font = `16px ${UI_FONT}`;
       ctx.fillText('No escapes yet. Be the first pair out.', 586, 190);
     } else {
       top.forEach((e, idx) => {
-        ctx.fillStyle = idx === 0 ? '#ffd166' : '#e6f2f5';
-        ctx.font = 'bold 17px monospace';
         const nm = e.teamName.slice(0, 12).padEnd(13, ' ');
-        ctx.fillText(
+        drawFittedText(
+          ctx,
           `${idx + 1}. ${nm} ${formatTimeMs(e.bestLevelTimeMs)} (${e.levelsCleared})`,
           586,
-          178 + idx * 36
+          178 + idx * 36,
+          380,
+          17,
+          idx === 0 ? '#ffd166' : '#e6f2f5',
+          { weight: '700', family: MONO_FONT, minPx: 11 }
         );
       });
     }
 
-    // Memory fragments counter card
+    // Memory fragments card
     ctx.fillStyle = 'rgba(11, 22, 31, 0.8)';
     roundRectPath(ctx, 566, 374, 418, 94, 14);
     ctx.fill();
     ctx.strokeStyle = 'rgba(255, 209, 102, 0.3)';
     ctx.stroke();
-    ctx.fillStyle = '#ffd166';
-    ctx.font = 'bold 17px "Segoe UI", system-ui, sans-serif';
-    ctx.fillText('MEMORY FRAGMENTS RECOVERED', 586, 402);
+    drawFittedText(ctx, 'MEMORY FRAGMENTS RECOVERED', 586, 402, 300, 17, '#ffd166', {
+      weight: '800',
+      minPx: 11,
+    });
     ctx.fillStyle = '#e6f2f5';
-    ctx.font = 'bold 26px monospace';
-    ctx.fillText(
-      `${state.memoryCount} / ${state.memoryTotal || 7}`,
-      586,
-      440
-    );
-    ctx.fillStyle = '#8ea6b3';
-    ctx.font = '14px "Segoe UI", system-ui, sans-serif';
-    ctx.textAlign = 'right';
-    ctx.fillText('Find the archive TVs in-sector', 968, 440);
+    ctx.font = `bold 26px ${MONO_FONT}`;
     ctx.textAlign = 'left';
+    ctx.fillText(`${state.memoryCount} / ${state.memoryTotal || 7}`, 586, 440);
+    drawFittedText(ctx, 'Find the archive TVs in-sector', 968, 440, 260, 14, '#8ea6b3', {
+      weight: '400',
+      align: 'right',
+      minPx: 10,
+    });
 
-    // ---- Bottom row: tutorial + start ----
+    // Bottom row: tutorial + start
     this.buttons.push({
       id: 'ui-tutorial',
       label: 'HOW TO PLAY',
@@ -1377,6 +1645,302 @@ export class VrSpatialUi {
     });
   }
 
+  private renderLobbyPortrait(state: SpatialUiState): void {
+    this.drawBacking(
+      null,
+      '',
+      '#39e5c6',
+      state.inXr
+        ? 'POINT RIGHT CONTROLLER — PULL TRIGGER TO SELECT'
+        : 'TAP TO SELECT — BUTTONS POP FORWARD'
+    );
+
+    const ctx = this.backingCtx;
+    const M = 36; // margin
+    const CW = 648; // content width (720 - 2*36)
+
+    // Brand block
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#f0f7f9';
+    ctx.font = `800 34px ${UI_FONT}`;
+    ctx.fillText('NIGERO', M, 56);
+    ctx.fillStyle = '#39e5c6';
+    ctx.fillRect(M, 80, 140, 4);
+    drawFittedText(
+      ctx,
+      `${state.locationName} // ${state.locationTagline}`,
+      M,
+      108,
+      CW,
+      16,
+      '#8ba3ad',
+      { weight: '600', minPx: 10 }
+    );
+
+    // Team row
+    ctx.fillStyle = 'rgba(14, 26, 36, 0.75)';
+    roundRectPath(ctx, M, 132, 480, 56, 12);
+    ctx.fill();
+    ctx.strokeStyle = state.teamName ? 'rgba(57,229,198,0.5)' : '#ff4757';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.fillStyle = '#8ea6b3';
+    ctx.font = `bold 14px ${UI_FONT}`;
+    ctx.fillText('SUBJECT PAIR', M + 16, 152);
+    drawFittedText(ctx, state.teamName || 'ENTER NAME...', M + 130, 162, 330, 22, '#ffffff', {
+      weight: '800',
+      minPx: 12,
+    });
+    this.buttons.push({
+      id: 'ui-edit-team',
+      label: 'EDIT',
+      x: 528,
+      y: 136,
+      w: 156,
+      h: 48,
+      variant: 'secondary',
+    });
+
+    // Modes 2x2
+    const modes: { id: GameMode; label: string }[] = [
+      { id: 'coop-ai', label: '2P — AI PARTNER' },
+      { id: 'coop-peer', label: '2P — ONLINE ROOM' },
+      { id: 'coop-split', label: '2P — SPLIT SCREEN' },
+      { id: 'solo', label: '1P — SOLO' },
+    ];
+    modes.forEach((m, i) => {
+      const col = i % 2;
+      const row = Math.floor(i / 2);
+      const disabled = state.inXr && m.id === 'coop-split';
+      this.buttons.push({
+        id: disabled ? 'ui-noop' : `ui-mode-${m.id}`,
+        label: disabled ? `${m.label} (PC)` : m.label,
+        x: M + col * 330,
+        y: 208 + row * 62,
+        w: 318,
+        h: 54,
+        variant: state.mode === m.id ? 'active' : 'secondary',
+      });
+    });
+
+    if (state.mode === 'coop-peer') {
+      ctx.fillStyle = 'rgba(10, 22, 32, 0.85)';
+      roundRectPath(ctx, M, 348, CW, 190, 14);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(57, 229, 198, 0.35)';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      this.buttons.push(
+        { id: 'ui-peer-host', label: 'CREATE ROOM', x: M + 16, y: 366, w: 196, h: 48, variant: 'secondary' },
+        { id: 'ui-edit-room', label: `CODE ${state.peerInputCode || '____'}`, x: M + 224, y: 366, w: 196, h: 48, variant: 'secondary' },
+        { id: 'ui-peer-join', label: 'JOIN', x: M + 432, y: 366, w: 200, h: 48, variant: 'primary' }
+      );
+
+      if (state.peerRoomCode && state.peerRole === 'host') {
+        drawFittedText(ctx, `HOST CODE: ${state.peerRoomCode}`, M + 16, 452, 320, 19, '#39e5c6', {
+          weight: '800',
+          family: MONO_FONT,
+          minPx: 12,
+        });
+        this.buttons.push({
+          id: 'ui-peer-copy',
+          label: 'COPY INVITE LINK',
+          x: M + 344,
+          y: 430,
+          w: 288,
+          h: 44,
+          variant: 'secondary',
+        });
+      }
+
+      drawFittedText(
+        ctx,
+        (state.peerStatus || 'Create a Room or enter a Code to join.').slice(0, 64),
+        M + 16,
+        506,
+        CW - 32,
+        15,
+        state.peerConnected ? '#2ed573' : '#ffa502',
+        { weight: '700', minPx: 10 }
+      );
+    } else {
+      const turnTxt =
+        state.turnMode === 'snap'
+          ? 'TURN: SNAP 45°'
+          : state.turnMode === 'smooth'
+            ? 'TURN: SMOOTH'
+            : 'TURN: OFF';
+      this.buttons.push(
+        { id: 'vr-cycle-turn', label: turnTxt, x: M, y: 348, w: 318, h: 52, variant: 'secondary' },
+        { id: 'ui-toggle-mobile', label: `TOUCH PAD: ${state.mobileUi ? 'ON' : 'OFF'}`, x: M + 330, y: 348, w: 318, h: 52, variant: state.mobileUi ? 'active' : 'secondary' },
+        { id: 'ui-cycle-brightness', label: `LIGHT: ${state.brightness.toUpperCase()}`, x: M, y: 412, w: 318, h: 52, variant: state.brightness === 'horror' ? 'secondary' : 'active' }
+      );
+      if (!state.inXr) {
+        this.buttons.push({
+          id: 'ui-enter-vr',
+          label: state.xrSupported ? 'ENTER WEBXR VR' : 'WEBXR VR',
+          x: M + 330,
+          y: 412,
+          w: 318,
+          h: 52,
+          variant: 'secondary',
+        });
+      }
+      this.buttons.push({
+        id: 'ui-cycle-location',
+        label: `LOCATION: ${state.locationName}`,
+        x: M,
+        y: 476,
+        w: CW,
+        h: 52,
+        variant: 'secondary',
+      });
+    }
+
+    // Memories card
+    const memY = state.mode === 'coop-peer' ? 560 : 552;
+    ctx.fillStyle = 'rgba(11, 22, 31, 0.8)';
+    roundRectPath(ctx, M, memY, CW, 96, 14);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255, 209, 102, 0.3)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    drawFittedText(ctx, 'MEMORY FRAGMENTS RECOVERED', M + 20, memY + 28, 380, 16, '#ffd166', {
+      weight: '800',
+      minPx: 10,
+    });
+    ctx.fillStyle = '#e6f2f5';
+    ctx.font = `bold 26px ${MONO_FONT}`;
+    ctx.textAlign = 'left';
+    ctx.fillText(`${state.memoryCount} / ${state.memoryTotal || 7}`, M + 20, memY + 66);
+    drawFittedText(ctx, 'Find the archive TVs in-sector', M + CW - 20, memY + 66, 260, 14, '#8ea6b3', {
+      weight: '400',
+      align: 'right',
+      minPx: 10,
+    });
+
+    // Leaderboard card
+    const lbY = memY + 112;
+    ctx.fillStyle = 'rgba(11, 22, 31, 0.8)';
+    roundRectPath(ctx, M, lbY, CW, 280, 14);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(57, 229, 198, 0.28)';
+    ctx.stroke();
+    ctx.fillStyle = '#39e5c6';
+    ctx.font = `bold 18px ${UI_FONT}`;
+    ctx.textAlign = 'left';
+    ctx.fillText('FASTEST ESCAPES', M + 20, lbY + 30);
+    this.buttons.push({
+      id: 'ui-clear-lb',
+      label: 'CLEAR',
+      x: M + CW - 104,
+      y: lbY + 14,
+      w: 88,
+      h: 32,
+      variant: 'danger',
+    });
+
+    const top = state.leaderboard.slice(0, 5);
+    if (top.length === 0) {
+      ctx.fillStyle = '#8ea6b3';
+      ctx.font = `16px ${UI_FONT}`;
+      ctx.fillText('No escapes yet. Be the first pair out.', M + 20, lbY + 80);
+    } else {
+      top.forEach((e, idx) => {
+        const nm = e.teamName.slice(0, 12).padEnd(13, ' ');
+        drawFittedText(
+          ctx,
+          `${idx + 1}. ${nm} ${formatTimeMs(e.bestLevelTimeMs)} (${e.levelsCleared})`,
+          M + 20,
+          lbY + 72 + idx * 40,
+          CW - 40,
+          17,
+          idx === 0 ? '#ffd166' : '#e6f2f5',
+          { weight: '700', family: MONO_FONT, minPx: 11 }
+        );
+      });
+    }
+
+    // Bottom: tutorial + start
+    this.buttons.push({
+      id: 'ui-tutorial',
+      label: 'HOW TO PLAY',
+      x: M,
+      y: 1006,
+      w: CW,
+      h: 64,
+      variant: 'ghost',
+    });
+
+    const startLabel =
+      state.mode === 'coop-peer'
+        ? state.peerConnected && state.peerRole === 'host'
+          ? 'START ONLINE MATCH'
+          : state.peerRole === 'guest' && state.peerConnected
+            ? 'WAITING FOR HOST...'
+            : 'CONNECT ROOM FIRST'
+        : 'INITIATE AWAKENING';
+
+    this.buttons.push({
+      id: 'vr-start',
+      label: startLabel,
+      x: M,
+      y: 1090,
+      w: CW,
+      h: 88,
+      variant: 'primary',
+    });
+  }
+
+  // ---- KEYBOARD (generic row solver — fits any grid width) ----
+
+  private layoutKeyboardRows(): void {
+    const pad = this.isPortrait ? 36 : 44;
+    const availW = this.designW - pad * 2;
+    const gap = this.isPortrait ? 6 : 8;
+    const keyH = this.isPortrait ? 76 : 70;
+    const rowGap = this.isPortrait ? 16 : 16;
+    const startY = this.isPortrait ? 250 : 224;
+
+    const isSpecial = (k: string) => k === 'SPACE' || k === 'BACK' || k === 'DONE';
+    const specialW = (k: string): number => {
+      if (this.isPortrait) return k === 'SPACE' ? 104 : 88;
+      return 112;
+    };
+
+    KEY_ROWS.forEach((row, rIdx) => {
+      const specials = row.filter(isSpecial);
+      const nLetters = row.length - specials.length;
+      const specialsTotal = specials.reduce((s, k) => s + specialW(k), 0);
+      const gaps = gap * (row.length - 1);
+      let letterW = (availW - specialsTotal - gaps) / Math.max(1, nLetters);
+      if (letterW < 34) letterW = 34;
+      let total = letterW * nLetters + specialsTotal + gaps;
+      if (total > availW) {
+        letterW = (availW - specialsTotal - gaps) / Math.max(1, nLetters);
+        total = letterW * nLetters + specialsTotal + gaps;
+      }
+      let x = pad + Math.max(0, (availW - total) / 2);
+      const y = startY + rIdx * (keyH + rowGap);
+      for (const key of row) {
+        const w = isSpecial(key) ? specialW(key) : letterW;
+        this.buttons.push({
+          id: `kbd-${key}`,
+          label: key,
+          x,
+          y,
+          w,
+          h: keyH,
+          variant:
+            key === 'DONE' ? 'primary' : key === 'BACK' ? 'danger' : 'secondary',
+        });
+        x += w + gap;
+      }
+    });
+  }
+
   private renderKeyboardOverlay(state: SpatialUiState): void {
     const isTeam = state.editingField === 'team';
     const current = isTeam ? state.teamName : state.peerInputCode;
@@ -1388,36 +1952,25 @@ export class VrSpatialUi {
     );
 
     const ctx = this.backingCtx;
+    const boxX = this.isPortrait ? 36 : 160;
+    const boxW = this.isPortrait ? 648 : 704;
     ctx.fillStyle = 'rgba(12, 24, 34, 0.96)';
-    roundRectPath(ctx, 160, 132, 704, 64, 12);
+    roundRectPath(ctx, boxX, this.isPortrait ? 146 : 132, boxW, 64, 12);
     ctx.fill();
     ctx.strokeStyle = '#39e5c6';
     ctx.lineWidth = 3;
     ctx.stroke();
-    ctx.fillStyle = '#ffffff';
-    ctx.font = 'bold 34px monospace';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(`${current || ''}_`, 512, 165);
-
-    KEY_ROWS.forEach((row, rIdx) => {
-      const y = 224 + rIdx * 86;
-      let curX = 62;
-      row.forEach((key) => {
-        const w = key === 'SPACE' || key === 'BACK' || key === 'DONE' ? 112 : 82;
-        this.buttons.push({
-          id: `kbd-${key}`,
-          label: key,
-          x: curX,
-          y,
-          w,
-          h: 70,
-          variant: key === 'DONE' ? 'primary' : key === 'BACK' ? 'danger' : 'secondary',
-        });
-        curX += w + 8;
-      });
+    drawFittedText(ctx, `${current || ''}_`, this.designW / 2, this.isPortrait ? 179 : 165, boxW - 40, 34, '#ffffff', {
+      weight: '800',
+      family: MONO_FONT,
+      align: 'center',
+      minPx: 16,
     });
+
+    this.layoutKeyboardRows();
   }
+
+  // ---- PAUSE ----
 
   private renderPause(state: SpatialUiState): void {
     this.drawBacking(
@@ -1433,6 +1986,21 @@ export class VrSpatialUi {
           ? 'TURN: SMOOTH'
           : 'TURN: OFF';
 
+    if (this.isPortrait) {
+      const M = 36;
+      const CW = 648;
+      this.buttons.push(
+        { id: 'vr-resume', label: 'RESUME ESCAPE', x: M, y: 150, w: CW, h: 76, variant: 'primary' },
+        { id: 'vr-cycle-turn', label: turnLabel, x: M, y: 246, w: 318, h: 60, variant: 'secondary' },
+        { id: 'ui-cycle-brightness', label: `LIGHT: ${state.brightness.toUpperCase()}`, x: M + 330, y: 246, w: 318, h: 60, variant: state.brightness === 'horror' ? 'secondary' : 'active' },
+        { id: 'ui-cycle-location', label: `LOCATION: ${state.locationName}`, x: M, y: 322, w: CW, h: 60, variant: 'secondary' },
+        { id: 'vr-restart-level', label: 'RESTART SECTOR', x: M, y: 398, w: 318, h: 60, variant: 'secondary' },
+        { id: 'vr-restart-game', label: 'RESTART RUN', x: M + 330, y: 398, w: 318, h: 60, variant: 'secondary' },
+        { id: 'vr-stop-game', label: 'ABANDON RUN — RETURN TO HUB', x: M, y: 474, w: CW, h: 64, variant: 'danger' }
+      );
+      return;
+    }
+
     this.buttons.push(
       { id: 'vr-resume', label: 'RESUME ESCAPE', x: 212, y: 148, w: 600, h: 72, variant: 'primary' },
       { id: 'vr-cycle-turn', label: turnLabel, x: 212, y: 238, w: 294, h: 64, variant: 'secondary' },
@@ -1444,6 +2012,8 @@ export class VrSpatialUi {
     );
   }
 
+  // ---- LEVEL COMPLETE ----
+
   private renderLevelComplete(state: SpatialUiState): void {
     this.drawBacking(
       'NEXT CHAPTER AWAITS',
@@ -1452,27 +2022,53 @@ export class VrSpatialUi {
       'THE CURE IS SAFE — FOR NOW'
     );
     const ctx = this.backingCtx;
-    ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillStyle = '#e6f2f5';
-    ctx.font = 'bold 22px monospace';
-    ctx.fillText(
-      `SECTOR TIME ${formatTimeMs(state.lastLevelMs)}   |   RUN TOTAL ${formatTimeMs(state.totalRunMs)}   |   SECTORS CLEARED ${state.levelsCleared}`,
-      512,
-      180
-    );
-    ctx.fillStyle = '#9db4c0';
-    ctx.font = '19px "Segoe UI", system-ui, sans-serif';
-    ctx.fillText(
-      'The blast doors sealed behind you. The boat drifts into calmer water —',
-      512,
-      226
-    );
-    ctx.fillText(
-      'two immune heartbeats carrying the only cure left on Earth.',
-      512,
-      254
-    );
+
+    const statsTxt = `SECTOR TIME ${formatTimeMs(state.lastLevelMs)}   |   RUN TOTAL ${formatTimeMs(state.totalRunMs)}   |   SECTORS CLEARED ${state.levelsCleared}`;
+    const flavor1 = 'The blast doors sealed behind you. The boat drifts into calmer water —';
+    const flavor2 = 'two immune heartbeats carrying the only cure left on Earth.';
+
+    if (this.isPortrait) {
+      drawFittedText(ctx, statsTxt, 360, 190, 648, 19, '#e6f2f5', {
+        weight: '800',
+        family: MONO_FONT,
+        align: 'center',
+        minPx: 12,
+      });
+      drawFittedText(ctx, flavor1, 360, 240, 648, 16, '#9db4c0', {
+        weight: '400',
+        align: 'center',
+        minPx: 10,
+      });
+      drawFittedText(ctx, flavor2, 360, 268, 648, 16, '#9db4c0', {
+        weight: '400',
+        align: 'center',
+        minPx: 10,
+      });
+      this.buttons.push(
+        { id: 'vr-next-level', label: 'CONTINUE TO NEXT SECTOR', x: 36, y: 330, w: 648, h: 84, variant: 'primary' },
+        { id: 'vr-restart-level', label: 'REPLAY THIS SECTOR', x: 36, y: 434, w: 648, h: 68, variant: 'secondary' },
+        { id: 'vr-stop-game', label: 'FINISH RUN — RETURN TO HUB', x: 36, y: 522, w: 648, h: 68, variant: 'secondary' }
+      );
+      return;
+    }
+
+    drawFittedText(ctx, statsTxt, 512, 180, 944, 22, '#e6f2f5', {
+      weight: '800',
+      family: MONO_FONT,
+      align: 'center',
+      minPx: 13,
+    });
+    drawFittedText(ctx, flavor1, 512, 226, 944, 19, '#9db4c0', {
+      weight: '400',
+      align: 'center',
+      minPx: 11,
+    });
+    drawFittedText(ctx, flavor2, 512, 254, 944, 19, '#9db4c0', {
+      weight: '400',
+      align: 'center',
+      minPx: 11,
+    });
 
     this.buttons.push(
       { id: 'vr-next-level', label: 'CONTINUE TO NEXT SECTOR', x: 162, y: 292, w: 700, h: 84, variant: 'primary' },
@@ -1481,32 +2077,193 @@ export class VrSpatialUi {
     );
   }
 
+  // ---- GAME OVER ----
+
   private renderGameOver(state: SpatialUiState): void {
     this.drawBacking(
       state.goTitle,
-      state.goReason,
+      '',
       '#ff4757',
       'THE SECTOR FORGETS. THE NEXT PAIR WILL REMEMBER.'
     );
     const ctx = this.backingCtx;
-    ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillStyle = '#e6f2f5';
-    ctx.font = 'bold 22px monospace';
-    ctx.fillText(
-      `REACHED SECTOR ${String(state.level).padStart(2, '0')}   |   SECTORS CLEARED ${state.levelsCleared}`,
-      512,
-      190
-    );
+
+    // Reason wraps to fit (never overflows the panel)
+    const reasonLines = wrapTextToWidth(
+      ctx,
+      state.goReason,
+      this.isPortrait ? 620 : 900,
+      `400 ${this.isPortrait ? 17 : 19}px ${UI_FONT}`
+    ).slice(0, 2);
+    const statsTxt = `REACHED SECTOR ${String(state.level).padStart(2, '0')}   |   SECTORS CLEARED ${state.levelsCleared}`;
+
+    if (this.isPortrait) {
+      reasonLines.forEach((ln, i) => {
+        drawFittedText(ctx, ln, 360, 168 + i * 30, 648, 17, '#c9d8dd', {
+          weight: '400',
+          align: 'center',
+          minPx: 11,
+        });
+      });
+      drawFittedText(ctx, statsTxt, 360, 168 + reasonLines.length * 30 + 26, 648, 20, '#e6f2f5', {
+        weight: '800',
+        family: MONO_FONT,
+        align: 'center',
+        minPx: 12,
+      });
+      this.buttons.push(
+        { id: 'vr-restart-game', label: 'RETRY — NEW SUBJECT PAIR', x: 36, y: 320, w: 648, h: 84, variant: 'primary' },
+        { id: 'vr-restart-level', label: 'RESTART SAME SECTOR', x: 36, y: 424, w: 648, h: 68, variant: 'secondary' },
+        { id: 'vr-stop-game', label: 'RETURN TO HUB', x: 36, y: 512, w: 648, h: 68, variant: 'danger' }
+      );
+      return;
+    }
+
+    reasonLines.forEach((ln, i) => {
+      drawFittedText(ctx, ln, 512, 166 + i * 30, 900, 19, '#c9d8dd', {
+        weight: '400',
+        align: 'center',
+        minPx: 12,
+      });
+    });
+    drawFittedText(ctx, statsTxt, 512, 166 + reasonLines.length * 30 + 28, 944, 22, '#e6f2f5', {
+      weight: '800',
+      family: MONO_FONT,
+      align: 'center',
+      minPx: 13,
+    });
 
     this.buttons.push(
-      { id: 'vr-restart-game', label: 'RETRY — NEW SUBJECT PAIR', x: 162, y: 262, w: 700, h: 84, variant: 'primary' },
-      { id: 'vr-restart-level', label: 'RESTART SAME SECTOR', x: 162, y: 370, w: 700, h: 70, variant: 'secondary' },
-      { id: 'vr-stop-game', label: 'RETURN TO HUB', x: 162, y: 458, w: 700, h: 70, variant: 'danger' }
+      { id: 'vr-restart-game', label: 'RETRY — NEW SUBJECT PAIR', x: 162, y: 280, w: 700, h: 84, variant: 'primary' },
+      { id: 'vr-restart-level', label: 'RESTART SAME SECTOR', x: 162, y: 388, w: 700, h: 70, variant: 'secondary' },
+      { id: 'vr-stop-game', label: 'RETURN TO HUB', x: 162, y: 476, w: 700, h: 70, variant: 'danger' }
     );
   }
 
+  // ---- TUTORIAL ----
+
   private renderTutorial(state: SpatialUiState): void {
+    const ctx = this.backingCtx;
+    ctx.textBaseline = 'middle';
+
+    const cards = [
+      {
+        title: 'VR — WEBXR',
+        accent: '#39e5c6',
+        lines: [
+          'LEFT STICK — WALK / STRAFE',
+          'RIGHT STICK — SNAP / SMOOTH TURN',
+          'TRIGGER — INTERACT, GRAB, SELECT',
+          'GRIP — HOLD TO CLIMB / SCAN',
+          'B / Y BUTTON — MENU & PAUSE',
+          'LEFT WRIST — BIO-WATCH RADAR',
+        ],
+      },
+      {
+        title: 'PC — KEYBOARD',
+        accent: '#54a0ff',
+        lines: [
+          'W A S D — MOVE',
+          'MOUSE — LOOK (CLICK TO LOCK)',
+          'E — INTERACT / OPEN SHELF',
+          'R (HOLD) — REVIVE PARTNER',
+          'Q / TAB — RAISE BIO-WATCH',
+          'ESC — PAUSE MENU',
+        ],
+      },
+      {
+        title: 'MOBILE — TOUCH',
+        accent: '#ffd166',
+        lines: [
+          'LEFT HALF — FREE MOVE STICK',
+          'RIGHT HALF — DRAG TO TURN',
+          'INTERACT — TAP: OPEN / GRAB',
+          'REVIVE — HOLD NEAR PARTNER',
+          'WATCH — BIO-WATCH RADAR',
+          'FULL — LANDSCAPE (OPTIONAL)',
+        ],
+      },
+    ];
+
+    const drawCard = (
+      card: (typeof cards)[number],
+      cx: number,
+      cy: number,
+      cw: number,
+      ch: number,
+      linePx: number
+    ) => {
+      ctx.fillStyle = 'rgba(10, 20, 30, 0.82)';
+      roundRectPath(ctx, cx, cy, cw, ch, 14);
+      ctx.fill();
+      ctx.strokeStyle = `${card.accent}66`;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+
+      drawFittedText(ctx, card.title, cx + 18, cy + 30, cw - 36, 20, card.accent, {
+        weight: '800',
+        minPx: 13,
+      });
+      ctx.fillStyle = card.accent;
+      ctx.globalAlpha = 0.6;
+      ctx.fillRect(cx + 18, cy + 46, 60, 3);
+      ctx.globalAlpha = 1;
+
+      card.lines.forEach((ln, li) => {
+        drawFittedText(ctx, ln, cx + 18, cy + 74 + li * 27, cw - 36, linePx, '#cfe0e6', {
+          weight: '400',
+          family: MONO_FONT,
+          minPx: 9,
+        });
+      });
+    };
+
+    if (this.isPortrait) {
+      this.drawBacking(
+        'TRAINING DECK',
+        'CONTROLS BY DEVICE — LIVE CONTROLLER DEMO FLOATS BELOW',
+        '#54a0ff',
+        ''
+      );
+      // Compact cards leave the bottom band clear for the floating 3D demo
+      cards.forEach((card, i) => {
+        drawCard(card, 36, 116 + i * 220, 648, 212, 14);
+      });
+      drawFittedText(
+        ctx,
+        state.inXr
+          ? 'WATCH THE LIVE 6DOF CONTROLLER DEMO CYCLE THROUGH EVERY VR INPUT'
+          : 'THE LIVE 3D CONTROLLER DEMO CYCLES THROUGH EVERY VR INPUT',
+        360,
+        800,
+        648,
+        15,
+        '#8ba3ad',
+        { weight: '600', align: 'center', minPx: 10 }
+      );
+      drawFittedText(
+        ctx,
+        'IN-SECTOR: FIND THE BIO-KEY → DUAL-AUTH THE EXIT AIRLOCK → CLIMB TO THE BOAT BEFORE 08:00',
+        360,
+        838,
+        648,
+        14,
+        '#dcebee',
+        { weight: '600', align: 'center', minPx: 9 }
+      );
+      this.buttons.push({
+        id: 'ui-tutorial-back',
+        label: '← BACK TO LOBBY',
+        x: 36,
+        y: 878,
+        w: 648,
+        h: 68,
+        variant: 'primary',
+      });
+      return;
+    }
+
     this.drawBacking(
       'TRAINING DECK',
       'CONTROLS BY DEVICE — THE VR CARD SHOWS A LIVE CONTROLLER DEMO',
@@ -1514,104 +2271,35 @@ export class VrSpatialUi {
       'SELECT BACK WHEN READY, SUBJECT PAIR'
     );
 
-    const ctx = this.backingCtx;
-    ctx.textBaseline = 'middle';
-
-    // ---- Three control cards in a grid ----
-    const cards = [
-      {
-        title: 'VR — WEBXR',
-        accent: '#39e5c6',
-        lines: [
-          'LEFT STICK ......... WALK / STRAFE',
-          'RIGHT STICK ........ SNAP / SMOOTH TURN',
-          'TRIGGER ............ INTERACT, GRAB, SELECT',
-          'GRIP ................ HOLD TO CLIMB / SCAN',
-          'B / Y BUTTON ........ MENU & PAUSE',
-          'LEFT WRIST .......... BIO-WATCH RADAR',
-        ],
-      },
-      {
-        title: 'PC — KEYBOARD',
-        accent: '#54a0ff',
-        lines: [
-          'W A S D ............ MOVE',
-          'MOUSE .............. LOOK (CLICK TO LOCK)',
-          'E .................. INTERACT / OPEN SHELF',
-          'R (HOLD) ........... REVIVE PARTNER',
-          'Q / TAB ............ RAISE BIO-WATCH',
-          'ESC ................ PAUSE MENU',
-        ],
-      },
-      {
-        title: 'MOBILE — TOUCH',
-        accent: '#ffd166',
-        lines: [
-          'LEFT HALF .......... FREE MOVE STICK',
-          'RIGHT HALF ......... DRAG TO TURN / LOOK',
-          'INTERACT ........... TAP — OPEN / GRAB / SCAN',
-          'REVIVE ............. HOLD NEAR PARTNER',
-          'WATCH .............. BIO-WATCH RADAR',
-          'FULL ............... LANDSCAPE (OPTIONAL)',
-        ],
-      },
-    ];
-
     const cardW = 300;
     const cardH = 240;
     const gap = 16;
-    const startX = 40;
-    const startY = 136;
     cards.forEach((card, i) => {
-      const cx = startX + i * (cardW + gap);
-      ctx.fillStyle = 'rgba(10, 20, 30, 0.82)';
-      roundRectPath(ctx, cx, startY, cardW, cardH, 14);
-      ctx.fill();
-      ctx.strokeStyle = `${card.accent}66`;
-      ctx.lineWidth = 2;
-      ctx.stroke();
-
-      ctx.fillStyle = card.accent;
-      ctx.font = 'bold 20px "Segoe UI", system-ui, sans-serif';
-      ctx.textAlign = 'left';
-      ctx.fillText(card.title, cx + 18, startY + 30);
-      ctx.fillStyle = card.accent;
-      ctx.globalAlpha = 0.6;
-      ctx.fillRect(cx + 18, startY + 46, 60, 3);
-      ctx.globalAlpha = 1;
-
-      ctx.fillStyle = '#cfe0e6';
-      ctx.font = '14.5px monospace';
-      card.lines.forEach((ln, li) => {
-        ctx.fillText(ln, cx + 18, startY + 74 + li * 27);
-      });
+      drawCard(card, 40 + i * (cardW + gap), 136, cardW, cardH, 14.5);
     });
 
-    // VR demo hint under the cards (demo mesh floats to the right of panel)
-    ctx.fillStyle = '#8ba3ad';
-    ctx.font = '600 16px "Segoe UI", system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText(
+    drawFittedText(
+      ctx,
       state.inXr
         ? 'THE LIVE CONTROLLER DEMO IS FLOATING BESIDE THIS PANEL — WATCH IT CYCLE THROUGH EVERY INPUT'
         : 'A LIVE 3D CONTROLLER DEMO FLOATS BESIDE THIS PANEL CYCLING THROUGH EVERY VR INPUT',
       512,
-      412
+      412,
+      944,
+      16,
+      '#8ba3ad',
+      { weight: '600', align: 'center', minPx: 10 }
     );
 
-    // Objective reminder strip
-    ctx.fillStyle = 'rgba(10, 20, 30, 0.82)';
-    roundRectPath(ctx, 40, 436, 944, 60, 12);
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(57,229,198,0.3)';
-    ctx.stroke();
-    ctx.fillStyle = '#dcebee';
-    ctx.font = '600 17px "Segoe UI", system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText(
+    drawFittedText(
+      ctx,
       'IN-SECTOR: FIND THE BIO-KEY ON SHELVES → DUAL-AUTH THE EXIT AIRLOCK → CLIMB TO THE BOAT BEFORE 08:00',
       512,
-      466
+      466,
+      900,
+      17,
+      '#dcebee',
+      { weight: '600', align: 'center', minPx: 10 }
     );
 
     this.buttons.push({
