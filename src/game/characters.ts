@@ -468,8 +468,8 @@ export function createCharacterAvatarMaterials(index: number) {
     skinMat: new THREE.MeshStandardMaterial({
       color: skinColor,
       ...mapBump(skinTex),
-      bumpScale: 0.18,
-      roughness: 0.68,
+      bumpScale: 0.08,
+      roughness: 0.62,
       metalness: 0.0,
       envMapIntensity: 0.4,
     }),
@@ -1414,7 +1414,7 @@ function sculptHeadGeometry(
       // temples into sideburns; back hair runs to the nape.
       const frontness = -dz;
       const thr = 0.46 - frontness * 0.04 - Math.abs(dx) * 0.52;
-      let keep = ss(thr - 0.06, thr + 0.06, dy);
+      let keep = ss(thr - 0.03, thr + 0.03, dy);
       if (dz > 0.15) keep = Math.max(keep, ss(-0.92, -0.55, dy));
       const radial = 0.86 + 0.14 * keep;
       px *= radial;
@@ -1438,7 +1438,7 @@ function capPoint(
   const nx = dx / len;
   const ny = dy / len;
   const nz = dz / len;
-  const o = 1.05 + lift;
+  const o = 1.09 + lift;
   return new THREE.Vector3(
     nx * HEAD_RX * o,
     ny * HEAD_RY * o + 0.004,
@@ -1480,12 +1480,15 @@ function buildCharacterEye(
   const irisGroup = new THREE.Group();
   irisGroup.position.set(0, 0, -0.0072);
   irisGroup.userData.baseZ = -0.0072;
-  const iris = new THREE.Mesh(new THREE.CircleGeometry(0.0063, 24), mats.irisMat);
+  const iris = new THREE.Mesh(
+    new THREE.CircleGeometry(isFemale ? 0.0068 : 0.0062, 24),
+    mats.irisMat
+  );
   iris.rotation.y = Math.PI;
   iris.position.z = -0.0012;
   irisGroup.add(iris);
   const pupil = new THREE.Mesh(
-    new THREE.CircleGeometry(0.0038, 20),
+    new THREE.CircleGeometry(isFemale ? 0.0034 : 0.0039, 20),
     mats.pupilMat
   );
   pupil.rotation.y = Math.PI;
@@ -1520,10 +1523,10 @@ function buildCharacterEye(
   upperLidGroup.add(lidMesh);
   // Lash line rides the lid's lower edge
   const lash = new THREE.Mesh(
-    new THREE.TorusGeometry(0.0138, 0.0017, 6, 24, Math.PI * 0.92),
+    new THREE.TorusGeometry(0.0138, isFemale ? 0.0021 : 0.0014, 6, 24, Math.PI * 0.92),
     mats.hairDarkMat
   );
-  lash.scale.set(1.28, 0.72, 1);
+  lash.scale.set(isFemale ? 1.34 : 1.24, isFemale ? 0.78 : 0.68, 1);
   lash.position.set(0, 0.0, -0.009);
   upperLidGroup.add(lash);
   group.add(upperLidGroup);
@@ -1560,7 +1563,11 @@ function buildCharacterEye(
   const segScale = [0.72, 1.0, 0.8];
   for (let i = 0; i < 3; i++) {
     const seg = new THREE.Mesh(browSegGeo, mats.hairDarkMat);
-    seg.position.set((i - 1) * 0.0115, Math.abs(i - 1) === 1 ? -0.0012 : 0.0012, 0);
+    seg.position.set(
+      (i - 1) * 0.0115,
+      Math.abs(i - 1) === 1 ? -0.0012 : isFemale ? 0.0022 : 0.0012,
+      0
+    );
     seg.scale.set(1, segScale[i] * (isFemale ? 0.82 : 1.1), 0.5);
     browGroup.add(seg);
   }
@@ -1595,7 +1602,7 @@ function buildCharacterFace(
 
   // --- Skull + neck (P0 squarer male jaw, P1 softer female taper) ---
   const skull = new THREE.Mesh(
-    sculptHeadGeometry(1, false, seed, isP1 ? 0.34 : 0.24),
+    sculptHeadGeometry(1, false, seed, isP1 ? 0.36 : 0.27),
     skinMat
   );
   pivot.add(skull);
@@ -1623,15 +1630,11 @@ function buildCharacterFace(
     pivot.add(innerEar);
   }
 
-  // --- Cheekbones + fear flush ---
+  // --- Fear flush only (cheek volume comes from the skull sculpt itself —
+  // separate cheek spheres read as protruding bumps, so they are gone) ---
   for (const s of [-1, 1]) {
-    const cheek = new THREE.Mesh(new THREE.SphereGeometry(0.02, 16, 12), skinMat);
-    cheek.scale.set(1.3, 0.8, 0.5);
-    cheek.position.set(s * 0.068, -0.038, -0.07);
-    cheek.rotation.y = -s * 0.5;
-    pivot.add(cheek);
     const blush = new THREE.Mesh(new THREE.PlaneGeometry(0.036, 0.026), mats.blushMat);
-    blush.position.set(s * 0.06, -0.042, -0.0835);
+    blush.position.set(s * 0.06, -0.042, -0.0815);
     blush.rotation.set(-0.08, -s * 0.55, 0);
     blush.renderOrder = 2;
     pivot.add(blush);
@@ -1641,13 +1644,16 @@ function buildCharacterFace(
   const noseGroup = new THREE.Group();
   noseGroup.position.set(0, -0.016, -0.098);
   const bridge = new THREE.Mesh(
-    new THREE.CapsuleGeometry(0.0075, 0.03, 4, 12),
+    new THREE.CapsuleGeometry(isP1 ? 0.0068 : 0.0082, 0.03, 4, 12),
     noseMat
   );
   bridge.rotation.x = 0.42;
   bridge.position.set(0, 0.01, 0.002);
   noseGroup.add(bridge);
-  const noseTip = new THREE.Mesh(new THREE.SphereGeometry(0.011, 16, 12), noseMat);
+  const noseTip = new THREE.Mesh(
+    new THREE.SphereGeometry(isP1 ? 0.0102 : 0.0115, 16, 12),
+    noseMat
+  );
   noseTip.scale.set(1.08, 0.82, 0.9);
   noseTip.position.set(0, -0.013, -0.006);
   noseGroup.add(noseTip);
@@ -1696,7 +1702,7 @@ function buildCharacterFace(
   teethTop.position.set(0, 0.0052, 0.0045);
   mouthGroup.add(teethTop);
   const upperLip = new THREE.Mesh(
-    new THREE.TorusGeometry(0.0128, 0.0036, 8, 24, Math.PI * 0.92),
+    new THREE.TorusGeometry(0.0128, 0.0032, 8, 24, Math.PI * 0.92),
     lipMat
   );
   upperLip.rotation.z = Math.PI * 0.04;
@@ -1705,7 +1711,7 @@ function buildCharacterFace(
   mouthGroup.add(upperLip);
   for (const s of [-1, 1]) {
     const cupid = new THREE.Mesh(new THREE.SphereGeometry(0.0032, 10, 8), lipMat);
-    cupid.scale.set(1.1, 0.7, 0.7);
+    cupid.scale.set(1.1 * (isP1 ? 1.25 : 1), 0.7, 0.7);
     cupid.position.set(s * 0.005, 0.0042, -0.0032);
     mouthGroup.add(cupid);
   }
@@ -1718,11 +1724,11 @@ function buildCharacterFace(
   jawFlesh.position.set(0, -0.043, 0.004);
   jawGroup.add(jawFlesh);
   const lowerLip = new THREE.Mesh(
-    new THREE.TorusGeometry(0.0128, 0.0036, 8, 24, Math.PI * 0.92),
+    new THREE.TorusGeometry(0.0128, 0.0032, 8, 24, Math.PI * 0.92),
     lipMat
   );
   lowerLip.rotation.z = Math.PI * 1.04;
-  lowerLip.scale.set(1.15, 0.6, 0.8);
+  lowerLip.scale.set(1.15, isP1 ? 0.62 : 0.5, 0.8);
   lowerLip.position.set(0, -0.0205, -0.043);
   jawGroup.add(lowerLip);
   const teethBottom = new THREE.Mesh(
@@ -1766,7 +1772,7 @@ function buildCharacterFace(
 
   // --- Hair: cap + back mass + sculpted strands ---
   const hairGroup = new THREE.Group();
-  const hairCap = new THREE.Mesh(sculptHeadGeometry(1.05, true, seed * 7), hairMat);
+  const hairCap = new THREE.Mesh(sculptHeadGeometry(1.09, true, seed * 7), hairMat);
   hairCap.position.set(0, 0.004, 0.008);
   hairGroup.add(hairCap);
 
@@ -1778,17 +1784,17 @@ function buildCharacterFace(
       const lx = p.getX(i);
       const ly = p.getY(i);
       const taper = ly < -0.25 ? 1 - (-0.25 - ly) * 0.55 : 1;
-      p.setXYZ(i, lx * 0.094 * Math.max(0.45, taper), ly, p.getZ(i) * 0.046);
+      p.setXYZ(i, lx * 0.094 * Math.max(0.45, taper), ly, p.getZ(i) * 0.04);
     }
     backMassGeo.computeVertexNormals();
   }
   const backMass = new THREE.Mesh(backMassGeo, hairMat);
   if (isP1) {
     backMass.scale.set(1, 0.2, 1);
-    backMass.position.set(0, -0.02, 0.088);
+    backMass.position.set(0, -0.02, 0.078);
   } else {
     backMass.scale.set(1, 0.115, 1);
-    backMass.position.set(0, 0.045, 0.084);
+    backMass.position.set(0, 0.045, 0.076);
   }
   hairGroup.add(backMass);
 
@@ -1812,11 +1818,11 @@ function buildCharacterFace(
     const endY = isP1 ? -0.3 : -0.185;
     const lockPts = [
       capPoint(s * 0.85, 0.28, -0.3, 0.004),
-      new THREE.Vector3(s * 0.108, -0.02, 0.005),
-      new THREE.Vector3(s * 0.104, -0.13, 0.02),
-      new THREE.Vector3(s * (isP1 ? 0.103 : 0.1), endY, isP1 ? 0.035 : 0.03),
+      new THREE.Vector3(s * 0.112, -0.02, 0.005),
+      new THREE.Vector3(s * 0.109, -0.13, 0.02),
+      new THREE.Vector3(s * (isP1 ? 0.108 : 0.105), endY, isP1 ? 0.035 : 0.03),
     ];
-    hairGroup.add(hairStrand(lockPts, 0.0026, hairMat));
+    hairGroup.add(hairStrand(lockPts, 0.0023, hairMat));
     const lockPts2 = lockPts.map(
       (p) => new THREE.Vector3(p.x * 1.02, p.y - 0.014, p.z + 0.012)
     );
@@ -1830,9 +1836,9 @@ function buildCharacterFace(
     const wave = (rnd() - 0.5) * 0.02;
     const pts = [
       capPoint(fx * 0.55, 0.42, 0.85, 0.003),
-      new THREE.Vector3(fx * 0.05, 0.02, 0.118),
-      new THREE.Vector3(fx * 0.048 + wave, -0.16, 0.124),
-      new THREE.Vector3(fx * 0.046 - wave, endY, 0.116),
+      new THREE.Vector3(fx * 0.05, 0.02, 0.114),
+      new THREE.Vector3(fx * 0.048 + wave, -0.16, 0.12),
+      new THREE.Vector3(fx * 0.046 - wave, endY, 0.112),
     ];
     hairGroup.add(hairStrand(pts, isP1 ? 0.0026 : 0.0022, hairMat));
   }
@@ -1840,8 +1846,8 @@ function buildCharacterFace(
   for (const s of [-1, 1]) {
     const pts = [
       capPoint(s * 0.28, 0.58, -0.78, 0.003),
-      new THREE.Vector3(s * 0.026, 0.062, -0.094),
-      new THREE.Vector3(s * 0.034, 0.032, -0.092),
+      new THREE.Vector3(s * 0.026, 0.062, -0.0905),
+      new THREE.Vector3(s * 0.034, 0.032, -0.0885),
     ];
     hairGroup.add(hairStrand(pts, 0.0016, hairMat));
   }
@@ -1993,9 +1999,11 @@ export function animateCharacterAvatarFace(
   const gasp = gaspCycle(t, seed);
   const pant =
     (1 - gasp.env) * (0.5 + 0.5 * Math.sin(t * Math.PI * 2 * 1.45 + seed));
+  // Mouth rests CLOSED — the jaw only opens for the gasp itself (plus a
+  // whisper of pant between gasps, never a permanently agape mouth).
   const jawOpen = Math.max(
     0,
-    Math.min(1, 0.17 + 0.83 * gasp.env + 0.1 * pant * (1 - gasp.env))
+    Math.min(1, 0.95 * gasp.env + 0.08 * pant * (1 - gasp.env))
   );
   const breath01 = Math.max(0, Math.min(1, gasp.env * 0.85 + pant * 0.45));
 
@@ -2023,10 +2031,10 @@ export function animateCharacterAvatarFace(
   }
 
   // Jaw + mouth interior + tongue
-  face.jawGroup.rotation.x = -(0.05 + 0.4 * jawOpen);
+  face.jawGroup.rotation.x = -(0.015 + 0.44 * jawOpen);
   face.mouthInterior.scale.set(
     1.12 * (1 + 0.1 * gasp.env),
-    0.22 + 0.55 * jawOpen,
+    0.1 + 0.62 * jawOpen,
     0.5
   );
   const tongueBase: THREE.Vector3 = face.tongue.userData.baseScale;
@@ -2069,8 +2077,9 @@ export function animateCharacterAvatarFace(
   face.sweatRunner.position.y =
     face.sweatRunner.userData.baseY - gasp.exhale * 0.028;
 
-  // Fear flush deepens with the gasp
-  mats.blushMat.opacity = 0.16 + 0.14 * fear + 0.12 * gasp.env;
+  // Fear flush deepens with the gasp (soft natural base, stronger on P1)
+  const blushBase = seed > 0.5 ? 0.15 : 0.06;
+  mats.blushMat.opacity = blushBase + 0.1 * fear + 0.08 * gasp.env;
 
   // Chest breath + startled shoulder hunch, synced to the gasp
   const chestBase: THREE.Vector3 = breath.chestPlate.userData.baseScale;
