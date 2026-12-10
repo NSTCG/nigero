@@ -1895,7 +1895,10 @@ class LabEscapeGame {
     for (const h of this.layout.hidingSpots) {
       const vis = this.world.hidingSpots.get(h.id);
       if (vis) {
-        const targetAngle = h.occupants.length > 0 ? -0.14 : -0.88;
+        // Cabin door: slightly ajar while occupied (view out), ALMOST CLOSED
+        // when empty so the leaf never sticks into the corridor or clips the
+        // exiting player.
+        const targetAngle = h.occupants.length > 0 ? -0.14 : -0.06;
         vis.doorPivot.rotation.y +=
           (targetAngle - vis.doorPivot.rotation.y) * Math.min(1, dt * 8);
       }
@@ -2107,7 +2110,10 @@ class LabEscapeGame {
     for (const h of this.layout.hidingSpots) {
       const vis = this.world.hidingSpots.get(h.id);
       if (vis) {
-        const targetAngle = h.occupants.length > 0 ? -0.14 : -0.88;
+        // Cabin door: slightly ajar while occupied (view out), ALMOST CLOSED
+        // when empty so the leaf never sticks into the corridor or clips the
+        // exiting player.
+        const targetAngle = h.occupants.length > 0 ? -0.14 : -0.06;
         vis.doorPivot.rotation.y +=
           (targetAngle - vis.doorPivot.rotation.y) * Math.min(1, dt * 8);
       }

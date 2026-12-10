@@ -2079,6 +2079,61 @@ export class VrSpatialUi {
 
   // ---- GAME OVER ----
 
+  /** Dedicated leaderboard card — its own fitted space, never a stretched bg. */
+  private drawLeaderboardCard(
+    entries: LeaderboardEntry[],
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    maxEntries: number
+  ): void {
+    const ctx = this.backingCtx;
+    ctx.fillStyle = 'rgba(11, 22, 31, 0.8)';
+    roundRectPath(ctx, x, y, w, h, 14);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(57, 229, 198, 0.28)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    drawFittedText(
+      ctx,
+      'ESCAPE RECORDS',
+      x + 18,
+      y + 26,
+      w - 36,
+      17,
+      '#39e5c6',
+      { weight: '800', minPx: 11 }
+    );
+    const top = entries.slice(0, maxEntries);
+    if (top.length === 0) {
+      drawFittedText(
+        ctx,
+        'No escapes recorded yet.',
+        x + 18,
+        y + 60,
+        w - 36,
+        15,
+        '#8ea6b3',
+        { weight: '400', family: UI_FONT, minPx: 10 }
+      );
+      return;
+    }
+    top.forEach((e, idx) => {
+      const nm = e.teamName.slice(0, 14).padEnd(15, ' ');
+      drawFittedText(
+        ctx,
+        `${idx + 1}. ${nm} ${formatTimeMs(e.bestLevelTimeMs)} (${e.levelsCleared})`,
+        x + 18,
+        y + 58 + idx * 34,
+        w - 36,
+        16,
+        idx === 0 ? '#ffd166' : '#e6f2f5',
+        { weight: '700', family: MONO_FONT, minPx: 10 }
+      );
+    });
+  }
+
   private renderGameOver(state: SpatialUiState): void {
     this.drawBacking(
       state.goTitle,
@@ -2100,45 +2155,59 @@ export class VrSpatialUi {
 
     if (this.isPortrait) {
       reasonLines.forEach((ln, i) => {
-        drawFittedText(ctx, ln, 360, 168 + i * 30, 648, 17, '#c9d8dd', {
+        drawFittedText(ctx, ln, 360, 164 + i * 28, 648, 17, '#c9d8dd', {
           weight: '400',
           align: 'center',
           minPx: 11,
         });
       });
-      drawFittedText(ctx, statsTxt, 360, 168 + reasonLines.length * 30 + 26, 648, 20, '#e6f2f5', {
+      const statsY = 164 + reasonLines.length * 28 + 26;
+      drawFittedText(ctx, statsTxt, 360, statsY, 648, 19, '#e6f2f5', {
         weight: '800',
         family: MONO_FONT,
         align: 'center',
         minPx: 12,
       });
+      // Leaderboard gets its OWN card space (not a stretched background)
+      this.drawLeaderboardCard(
+        state.leaderboard,
+        36,
+        statsY + 30,
+        648,
+        250,
+        4
+      );
+      const by = statsY + 300;
       this.buttons.push(
-        { id: 'vr-restart-game', label: 'RETRY — NEW SUBJECT PAIR', x: 36, y: 320, w: 648, h: 84, variant: 'primary' },
-        { id: 'vr-restart-level', label: 'RESTART SAME SECTOR', x: 36, y: 424, w: 648, h: 68, variant: 'secondary' },
-        { id: 'vr-stop-game', label: 'RETURN TO HUB', x: 36, y: 512, w: 648, h: 68, variant: 'danger' }
+        { id: 'vr-restart-game', label: 'RETRY — NEW SUBJECT PAIR', x: 36, y: by, w: 648, h: 76, variant: 'primary' },
+        { id: 'vr-restart-level', label: 'RESTART SAME SECTOR', x: 36, y: by + 86, w: 648, h: 62, variant: 'secondary' },
+        { id: 'vr-stop-game', label: 'RETURN TO HUB', x: 36, y: by + 158, w: 648, h: 62, variant: 'danger' }
       );
       return;
     }
 
     reasonLines.forEach((ln, i) => {
-      drawFittedText(ctx, ln, 512, 166 + i * 30, 900, 19, '#c9d8dd', {
+      drawFittedText(ctx, ln, 512, 164 + i * 28, 900, 19, '#c9d8dd', {
         weight: '400',
         align: 'center',
         minPx: 12,
       });
     });
-    drawFittedText(ctx, statsTxt, 512, 166 + reasonLines.length * 30 + 28, 944, 22, '#e6f2f5', {
+    const statsY = 164 + reasonLines.length * 28 + 26;
+    drawFittedText(ctx, statsTxt, 512, statsY, 944, 22, '#e6f2f5', {
       weight: '800',
       family: MONO_FONT,
       align: 'center',
       minPx: 13,
     });
 
+    // Left column: actions. Right column: dedicated leaderboard card.
     this.buttons.push(
-      { id: 'vr-restart-game', label: 'RETRY — NEW SUBJECT PAIR', x: 162, y: 280, w: 700, h: 84, variant: 'primary' },
-      { id: 'vr-restart-level', label: 'RESTART SAME SECTOR', x: 162, y: 388, w: 700, h: 70, variant: 'secondary' },
-      { id: 'vr-stop-game', label: 'RETURN TO HUB', x: 162, y: 476, w: 700, h: 70, variant: 'danger' }
+      { id: 'vr-restart-game', label: 'RETRY — NEW SUBJECT PAIR', x: 40, y: 268, w: 430, h: 74, variant: 'primary' },
+      { id: 'vr-restart-level', label: 'RESTART SAME SECTOR', x: 40, y: 352, w: 430, h: 64, variant: 'secondary' },
+      { id: 'vr-stop-game', label: 'RETURN TO HUB', x: 40, y: 426, w: 430, h: 64, variant: 'danger' }
     );
+    this.drawLeaderboardCard(state.leaderboard, 500, 258, 484, 262, 5);
   }
 
   // ---- TUTORIAL ----
