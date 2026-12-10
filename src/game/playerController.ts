@@ -4,28 +4,21 @@ import { CONSTANT_DIFFICULTY, LabLayout, PlayerSnapshot } from '../types';
 import { resolveCircleCollisions, worldToCell } from './collision';
 import {
   animateHandFingers,
-  createLoftedSurface,
-  createLuxuryBioWatchMesh,
-  createRealisticHandRig,
+  CHARACTER_DOWNED_LEFT_HAND_POS,
+  CHARACTER_DOWNED_LEFT_HAND_QUAT,
+  CHARACTER_DOWNED_RIGHT_HAND_POS,
+  CHARACTER_DOWNED_RIGHT_HAND_QUAT,
+  createCameraFadeCurtain,
+  createCharacterAvatar,
+  createFirstPersonCharacterHands,
   RealisticHandRig,
-} from './handsAndWatch';
+} from './characters';
 
 function lerpAngleShortest(a: number, b: number, t: number): number {
   let diff = ((b - a + Math.PI) % (Math.PI * 2)) - Math.PI;
   if (diff < -Math.PI) diff += Math.PI * 2;
   return a + diff * t;
 }
-
-// Prone "lying flat on the ground" targets for a downed partner avatar.
-// Hands rest palm-down on the floor beside the torso, fingers relaxed & splayed.
-const DOWN_L_HAND_POS = new THREE.Vector3(-0.38, 0.05, -0.62);
-const DOWN_R_HAND_POS = new THREE.Vector3(0.38, 0.05, -0.62);
-const DOWN_L_HAND_QUAT = new THREE.Quaternion().setFromEuler(
-  new THREE.Euler(-0.1, 0.3, -0.16)
-);
-const DOWN_R_HAND_QUAT = new THREE.Quaternion().setFromEuler(
-  new THREE.Euler(-0.1, -0.3, 0.16)
-);
 
 export class PlayerAvatar {
   public readonly index: number;
@@ -39,9 +32,9 @@ export class PlayerAvatar {
   public readonly fpLeftHand: RealisticHandRig;
   public readonly fpRightHand: RealisticHandRig;
 
-  // Detached 6DoF Semi-Body Third-Person / Networked Partner Avatar
-  private readonly avatarTorsoGroup = new THREE.Group();
-  private readonly avatarHeadGroup = new THREE.Group();
+  // Detached 6DoF Semi-Body Third-Person / Networked Partner Avatar (characters.ts)
+  private readonly avatarTorsoGroup: THREE.Group;
+  private readonly avatarHeadGroup: THREE.Group;
   private readonly avatarLeftHand: RealisticHandRig;
   private readonly avatarRightHand: RealisticHandRig;
   private readonly avatarWatchGroup: THREE.Group;
@@ -117,23 +110,10 @@ export class PlayerAvatar {
     this.rig.position.set(spawnX, 0, spawnZ);
     this.rig.add(this.camera);
 
-    // Dual-eye / Desktop 3D Black Dimming Curtain inside camera
-    this.fadeMat = new THREE.MeshBasicMaterial({
-      color: 0x000000,
-      transparent: true,
-      opacity: 0,
-      side: THREE.BackSide,
-      depthTest: false,
-      depthWrite: false,
-      fog: false,
-    });
-    this.fadeMesh = new THREE.Mesh(
-      new THREE.SphereGeometry(0.16, 12, 8),
-      this.fadeMat
-    );
-    this.fadeMesh.renderOrder = 9999;
-    this.fadeMesh.frustumCulled = false;
-    this.fadeMesh.visible = false;
+    // Dual-eye / Desktop 3D Black Dimming Curtain inside camera (characters.ts)
+    const fade = createCameraFadeCurtain();
+    this.fadeMat = fade.material;
+    this.fadeMesh = fade.mesh;
     this.camera.add(this.fadeMesh);
 
     // Headlamp / Flashlight attached to camera
@@ -150,20 +130,11 @@ export class PlayerAvatar {
     this.camera.add(this.flashlight);
     this.camera.add(this.flashlight.target);
 
-    // Luxury 3D Bio-Watch Model (mounted on left forearm/wrist)
-    this.wristWatchGroup = createLuxuryBioWatchMesh(watchTexture);
-
-    // Realistic First-Person Left & Right Hands in bottom vision for PC/Mobile
-    this.fpLeftHand = createRealisticHandRig(true);
-    this.fpLeftHand.root.position.set(-0.23, -0.23, -0.34);
-    this.fpLeftHand.root.rotation.set(0.18, -0.24, -0.16);
-    this.wristWatchGroup.position.set(0, 0, 0);
-    this.wristWatchGroup.rotation.set(0, 0, 0);
-    this.fpLeftHand.watchMount.add(this.wristWatchGroup);
-
-    this.fpRightHand = createRealisticHandRig(false);
-    this.fpRightHand.root.position.set(0.24, -0.24, -0.35);
-    this.fpRightHand.root.rotation.set(0.16, 0.24, 0.14);
+    // First-person character hands + luxury bio-watch (generated in characters.ts)
+    const fpRig = createFirstPersonCharacterHands(watchTexture);
+    this.wristWatchGroup = fpRig.wristWatchGroup;
+    this.fpLeftHand = fpRig.leftHand;
+    this.fpRightHand = fpRig.rightHand;
 
     if (!this.isRemoteOrAi) {
       this.camera.add(this.fpLeftHand.root);
@@ -174,171 +145,22 @@ export class PlayerAvatar {
     }
 
     // =====================================================================
-    // DETACHED 6DoF SEMI-BODY VR AVATAR (Sculpted Head + Armor Torso + 6DoF Hands)
+    // DETACHED 6DoF SEMI-BODY VR AVATAR (generated in characters.ts)
     // =====================================================================
-    const suitColor = index === 0 ? 0x2ec4b6 : 0x3b82f6;
-    const suitMat = new THREE.MeshStandardMaterial({
-      color: 0x1a242c,
-      roughness: 0.62,
-      metalness: 0.28,
-    });
-    const plateMat = new THREE.MeshStandardMaterial({
-      color: 0x344350,
-      roughness: 0.32,
-      metalness: 0.74,
-    });
-    const darkTrimMat = new THREE.MeshStandardMaterial({
-      color: 0x10171d,
-      roughness: 0.45,
-      metalness: 0.55,
-    });
-    const visorGlassMat = new THREE.MeshStandardMaterial({
-      color: 0x123244,
-      emissive: suitColor,
-      emissiveIntensity: 0.55,
-      roughness: 0.14,
-      metalness: 0.82,
-    });
-    const visorGlowMat = new THREE.MeshStandardMaterial({
-      color: 0xaaf7ff,
-      emissive: suitColor,
-      emissiveIntensity: 1.15,
-      roughness: 0.2,
-    });
-
-    // 1) Sleek Blended Semi-Body Tactical Bust (smooth torso-to-shoulder-to-neck silhouette)
-    const torsoLoft = createLoftedSurface(
-      [
-        { z: 1.54, cx: 0, cy: 0.0, rx: 0.068, ry: 0.068 },
-        { z: 1.44, cx: 0, cy: 0.002, rx: 0.078, ry: 0.076 },
-        { z: 1.38, cx: 0, cy: 0.008, rx: 0.165, ry: 0.112 },
-        { z: 1.30, cx: 0, cy: 0.014, rx: 0.238, ry: 0.144, archY: 0.012 },
-        { z: 1.15, cx: 0, cy: 0.01, rx: 0.205, ry: 0.132, archY: 0.01 },
-        { z: 0.98, cx: 0, cy: 0.002, rx: 0.162, ry: 0.112 },
-        { z: 0.85, cx: 0, cy: 0.0, rx: 0.125, ry: 0.09 },
-        { z: 0.78, cx: 0, cy: 0.0, rx: 0.004, ry: 0.004 },
-      ],
-      28
-    );
-    torsoLoft.rotateX(-Math.PI / 2);
-    const torsoShell = new THREE.Mesh(torsoLoft, suitMat);
-    this.avatarTorsoGroup.add(torsoShell);
-
-    // Subtle contoured chest armor collar & luminous telemetry core
-    const chestPlate = new THREE.Mesh(
-      new THREE.CapsuleGeometry(0.115, 0.14, 8, 16),
-      plateMat
-    );
-    chestPlate.rotation.z = Math.PI / 2;
-    chestPlate.scale.set(1.0, 0.96, 0.55);
-    chestPlate.position.set(0, 1.24, -0.095);
-    this.avatarTorsoGroup.add(chestPlate);
-
-    const sternumCore = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.028, 0.028, 0.022, 16),
-      visorGlowMat
-    );
-    sternumCore.rotation.x = Math.PI / 2;
-    sternumCore.position.set(0, 1.24, -0.155);
-    this.avatarTorsoGroup.add(sternumCore);
-
-    const collarRing = new THREE.Mesh(
-      new THREE.TorusGeometry(0.088, 0.014, 10, 26),
-      visorGlowMat
-    );
-    collarRing.rotation.x = Math.PI / 2 + 0.14;
-    collarRing.position.set(0, 1.41, -0.006);
-    this.avatarTorsoGroup.add(collarRing);
-
-    const dorsalSpine = new THREE.Mesh(
-      new THREE.CapsuleGeometry(0.045, 0.22, 6, 12),
-      plateMat
-    );
-    dorsalSpine.scale.set(1.2, 1.0, 0.55);
-    dorsalSpine.position.set(0, 1.18, 0.135);
-    const dorsalStrip = new THREE.Mesh(
-      new THREE.BoxGeometry(0.018, 0.18, 0.016),
-      visorGlowMat
-    );
-    dorsalStrip.position.set(0, 1.18, 0.16);
-    this.avatarTorsoGroup.add(dorsalSpine, dorsalStrip);
+    const avatar = createCharacterAvatar(index, watchTexture);
+    this.avatarTorsoGroup = avatar.torsoGroup;
+    this.avatarHeadGroup = avatar.headGroup;
+    this.avatarLeftHand = avatar.leftHand;
+    this.avatarRightHand = avatar.rightHand;
+    this.avatarWatchGroup = avatar.avatarWatchGroup;
+    this.sosRing = avatar.sosRing;
     this.bodyGroup.add(this.avatarTorsoGroup);
-
-    // 2) Elegant Seamless Head / Helmet Silhouette (clean front visor, outward normals, full up/down pitch)
-    this.avatarHeadGroup.position.set(0, 1.56, 0);
-    const headLoft = createLoftedSurface(
-      [
-        { z: 0.165, cx: 0, cy: 0.008, rx: 0.004, ry: 0.004 },
-        { z: 0.148, cx: 0, cy: 0.008, rx: 0.082, ry: 0.092 },
-        { z: 0.105, cx: 0, cy: 0.012, rx: 0.114, ry: 0.13, archY: 0.01 },
-        { z: 0.035, cx: 0, cy: 0.01, rx: 0.118, ry: 0.136, archY: 0.012 },
-        { z: -0.035, cx: 0, cy: 0.006, rx: 0.108, ry: 0.125, archY: 0.01 },
-        { z: -0.095, cx: 0, cy: 0.014, rx: 0.082, ry: 0.096 },
-        { z: -0.138, cx: 0, cy: 0.012, rx: 0.056, ry: 0.062 },
-        { z: -0.15, cx: 0, cy: 0.006, rx: 0.004, ry: 0.004 },
-      ],
-      28
-    );
-    headLoft.rotateX(-Math.PI / 2);
-    const cranium = new THREE.Mesh(headLoft, plateMat);
-    this.avatarHeadGroup.add(cranium);
-
-    // Clean sleek wrap-around panoramic visor on the -Z face + subtle glowing eye band
-    const visorGlass = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.119, 0.11, 0.072, 24, 1, false, -0.92, 1.84),
-      visorGlassMat
-    );
-    visorGlass.rotation.y = Math.PI;
-    visorGlass.position.set(0, 0.015, -0.025);
-    this.avatarHeadGroup.add(visorGlass);
-
-    const visorRim = new THREE.Mesh(
-      new THREE.TorusGeometry(0.114, 0.008, 8, 24, Math.PI * 0.96),
-      darkTrimMat
-    );
-    visorRim.rotation.x = Math.PI / 2;
-    visorRim.rotation.z = Math.PI * 0.02;
-    visorRim.position.set(0, 0.052, -0.025);
-    this.avatarHeadGroup.add(visorRim);
-
-    const eyeGlowStrip = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.121, 0.119, 0.014, 22, 1, false, -0.72, 1.44),
-      visorGlowMat
-    );
-    eyeGlowStrip.rotation.y = Math.PI;
-    eyeGlowStrip.position.set(0, 0.018, -0.026);
-    this.avatarHeadGroup.add(eyeGlowStrip);
     this.bodyGroup.add(this.avatarHeadGroup);
-
-    // Same realistic sculpted 3D Hands + Left-Wrist Bio-Watch for 6DoF partner!
-    this.avatarLeftHand = createRealisticHandRig(true);
-    this.avatarWatchGroup = createLuxuryBioWatchMesh(watchTexture);
-    this.avatarLeftHand.watchMount.add(this.avatarWatchGroup);
-    this.avatarLeftHand.root.position.set(-0.24, 1.18, -0.32);
-
-    this.avatarRightHand = createRealisticHandRig(false);
-    this.avatarRightHand.root.position.set(0.24, 1.18, -0.32);
-
     this.bodyGroup.add(
       this.avatarLeftHand.root,
       this.avatarRightHand.root
     );
-
-    // SOS Beacon Ring when downed
-    this.sosRing = new THREE.Mesh(
-      new THREE.RingGeometry(0.55, 0.75, 24),
-      new THREE.MeshBasicMaterial({
-        color: 0xff4757,
-        side: THREE.DoubleSide,
-        transparent: true,
-        opacity: 0.85,
-      })
-    );
-    this.sosRing.rotation.x = -Math.PI / 2;
-    this.sosRing.position.y = 0.06;
-    this.sosRing.visible = false;
     this.bodyGroup.add(this.sosRing);
-
     this.setOwnBodyVisible(this.isRemoteOrAi);
     this.bodyGroup.position.set(spawnX, 0, spawnZ);
   }
@@ -668,10 +490,10 @@ export class PlayerAvatar {
 
       // Hands drop to the floor and lie flat, fingers relaxed & slightly splayed
       const hK = Math.min(1, dt * 9);
-      this.avatarLeftHand.root.position.lerp(DOWN_L_HAND_POS, hK);
-      this.avatarLeftHand.root.quaternion.slerp(DOWN_L_HAND_QUAT, hK);
-      this.avatarRightHand.root.position.lerp(DOWN_R_HAND_POS, hK);
-      this.avatarRightHand.root.quaternion.slerp(DOWN_R_HAND_QUAT, hK);
+      this.avatarLeftHand.root.position.lerp(CHARACTER_DOWNED_LEFT_HAND_POS, hK);
+      this.avatarLeftHand.root.quaternion.slerp(CHARACTER_DOWNED_LEFT_HAND_QUAT, hK);
+      this.avatarRightHand.root.position.lerp(CHARACTER_DOWNED_RIGHT_HAND_POS, hK);
+      this.avatarRightHand.root.quaternion.slerp(CHARACTER_DOWNED_RIGHT_HAND_QUAT, hK);
       animateHandFingers(this.avatarLeftHand, 0.05, 0.06);
       animateHandFingers(this.avatarRightHand, 0.05, 0.06);
       this.avatarWatchGroup.visible = false;

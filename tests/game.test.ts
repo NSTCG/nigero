@@ -18,7 +18,7 @@ import {
   generateRandomSkyPalette,
   HARBOR_TOP_DECK_Y,
 } from '../src/game/escapeHarbor';
-import { createLoftedSurface } from '../src/game/handsAndWatch';
+import { createLoftedSurface } from '../src/game/characters';
 import {
   formatClockSec,
   formatTimeMs,

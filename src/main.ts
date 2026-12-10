@@ -34,7 +34,7 @@ import {
 } from './game/themes';
 import { buildTvNetwork, TvNetwork } from './game/tvSystem';
 import { buildLabWorld, LightVisual, WorldVisuals } from './game/worldBuilder';
-import { WristWatchRenderer } from './game/wristWatch';
+import { WristWatchRenderer } from './game/characters';
 import { NetMessage, PeerRoomManager } from './net/peerRoom';
 import { generateLabLayout } from './procgen/labGenerator';
 import {

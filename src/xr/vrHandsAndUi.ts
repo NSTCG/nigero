@@ -3,7 +3,7 @@ import {
   animateHandFingers,
   createRealisticHandRig,
   RealisticHandRig,
-} from '../game/handsAndWatch';
+} from '../game/characters';
 import { formatTimeMs } from '../game/leaderboard';
 import { HandPoseNet } from '../net/peerRoom';
 import { GameMode, GamePhase, LeaderboardEntry } from '../types';
