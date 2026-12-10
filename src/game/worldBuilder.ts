@@ -6,6 +6,7 @@ import {
   createBlastDoorTexture,
   createBrushedMetalTextures,
   createCeilingTextures,
+  createCircleSpriteTexture,
   createFloorTextures,
   createMonitorTexture,
   createSignTexture,
@@ -1143,6 +1144,9 @@ export function buildLabWorld(
       size: 0.045,
       transparent: true,
       opacity: 0.36,
+      // Round soft sprites instead of square point quads
+      map: createCircleSpriteTexture(),
+      depthWrite: false,
     })
   );
   root.add(dustPoints);

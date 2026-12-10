@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { createCircleSpriteTexture } from '../game/textures';
 
 /**
  * NIGERO // UI HUB — "THE OBSERVATION DECK"
@@ -148,6 +149,7 @@ export class HubEnvironment {
         opacity: 0.75,
         sizeAttenuation: true,
         depthWrite: false,
+        map: createCircleSpriteTexture(),
       })
     );
     this.group.add(this.starField);
@@ -235,6 +237,8 @@ export class HubEnvironment {
         transparent: true,
         opacity: 0.4,
         depthWrite: false,
+        // Round dust motes instead of square point quads
+        map: createCircleSpriteTexture(),
       })
     );
     this.group.add(this.particles);
@@ -300,8 +304,13 @@ export class UiHeadingPlate {
         transparent: true,
         depthWrite: false,
         depthTest: false,
+        // Flat UI: room brightness / tone-mapping never dims the text
+        toneMapped: false,
       })
     );
+    this.texture.generateMipmaps = false;
+    this.texture.minFilter = THREE.LinearFilter;
+    this.texture.magFilter = THREE.LinearFilter;
     this.mesh.renderOrder = 4995;
     this.mesh.visible = false;
     this.draw('NIGERO', 'BIO-LAB ESCAPE // THE LAST TWO SUBJECTS', '#39e5c6');

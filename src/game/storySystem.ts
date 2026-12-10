@@ -215,6 +215,10 @@ export class StoryCinematic {
     this.ctx = this.canvas.getContext('2d')!;
     this.texture = new THREE.CanvasTexture(this.canvas);
     this.texture.colorSpace = THREE.SRGBColorSpace;
+    // Crisp + flat: no mip blur, unaffected by room brightness
+    this.texture.generateMipmaps = false;
+    this.texture.minFilter = THREE.LinearFilter;
+    this.texture.magFilter = THREE.LinearFilter;
 
     this.mesh = new THREE.Mesh(
       new THREE.PlaneGeometry(1.7, 0.42),
@@ -223,6 +227,7 @@ export class StoryCinematic {
         transparent: true,
         depthTest: false,
         depthWrite: false,
+        toneMapped: false,
       })
     );
     this.mesh.renderOrder = 9999;

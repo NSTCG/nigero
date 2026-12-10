@@ -341,6 +341,7 @@ class LabEscapeGame {
       );
     this.mobileUi =
       isMobileUa || isIpadOs || (isCoarsePointer && !hasFineMouse);
+    this.applyPixelRatio();
 
     // Wire direct tap-on-3D-object raycasting (shelves, bio-key, lockers, downed mate, exit pads)
     this.input.onTouchTapCheck = (clientX, clientY) =>
@@ -598,6 +599,17 @@ class LabEscapeGame {
     this.showToast(`Brightness: ${this.brightness.toUpperCase()}`, 1.4);
   }
 
+  /**
+   * Render-buffer resolution: phones get a higher pixel-ratio cap so the
+   * spatial UI's canvas text rasterizes crisply on high-DPI screens
+   * (desktop/VR stay capped for performance).
+   */
+  private applyPixelRatio(): void {
+    const dpr = window.devicePixelRatio || 1;
+    const cap = this.inXr ? 1.0 : this.mobileUi ? 2.5 : 1.5;
+    this.renderer.setPixelRatio(Math.min(dpr, cap));
+  }
+
   private applyBrightnessSetting(): void {
     const cfg = this.getBrightnessConfig();
     // MOBILE BOOST: phone screens read darker than monitors — lift exposure &
@@ -651,7 +663,7 @@ class LabEscapeGame {
 
       session.addEventListener('end', () => {
         this.inXr = false;
-        this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+        this.applyPixelRatio();
         this.vrHands.detach();
         const curP = this.players[this.localPlayerIndex];
         if (curP) {
@@ -1123,6 +1135,7 @@ class LabEscapeGame {
   }
 
   private handleResize = (): void => {
+    this.applyPixelRatio();
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.updateCameraAspects();
     if (this.isUiPhase()) {
