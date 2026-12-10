@@ -420,7 +420,7 @@ export function createCharacterAvatarMaterials(index: number) {
   const suitTex = createSuitTexture(index * 31 + 5);
   const blushTex = createBlushTexture();
   const irisTex = createIrisTexture(isP1 ? '#5f7891' : '#5a3a20', index * 911 + 3);
-  const skinColor = isP1 ? 0xe9b48f : 0xc98a64;
+  const skinColor = isP1 ? 0xdb9f76 : 0xb67a55;
   // Only pass map keys when a canvas texture exists (avoids undefined-map warnings)
   const mapBump = (tex: THREE.Texture | null) =>
     tex ? { map: tex, bumpMap: tex } : {};
@@ -428,23 +428,24 @@ export function createCharacterAvatarMaterials(index: number) {
   return {
     suitColor,
     suitMat: new THREE.MeshStandardMaterial({
-      color: 0x2a3641,
+      color: 0x222b33,
       ...mapBump(suitTex),
       bumpScale: 0.25,
-      roughness: 0.78,
-      metalness: 0.18,
+      roughness: 0.82,
+      metalness: 0.12,
+      envMapIntensity: 0.45,
     }),
-    plateMat: new THREE.MeshPhysicalMaterial({
-      color: 0x46586a,
-      roughness: 0.3,
-      metalness: 0.82,
-      clearcoat: 0.55,
-      clearcoatRoughness: 0.35,
+    plateMat: new THREE.MeshStandardMaterial({
+      color: 0x3d4e5e,
+      roughness: 0.46,
+      metalness: 0.55,
+      envMapIntensity: 0.55,
     }),
     darkTrimMat: new THREE.MeshStandardMaterial({
       color: 0x10171d,
-      roughness: 0.45,
-      metalness: 0.55,
+      roughness: 0.6,
+      metalness: 0.35,
+      envMapIntensity: 0.4,
     }),
     visorGlassMat: new THREE.MeshStandardMaterial({
       color: 0x123244,
@@ -460,65 +461,61 @@ export function createCharacterAvatarMaterials(index: number) {
       roughness: 0.2,
     }),
     // ---- Human face set (realistic head) ----
-    skinMat: new THREE.MeshPhysicalMaterial({
+    // Matte standard materials with restrained env reflection: the scene's
+    // RoomEnvironment IBL + close-range flashlight otherwise stack sheen/
+    // clearcoat specular into a hue-less white blowout that never matches
+    // the dim lab lighting around the character.
+    skinMat: new THREE.MeshStandardMaterial({
       color: skinColor,
       ...mapBump(skinTex),
       bumpScale: 0.18,
-      roughness: 0.52,
-      metalness: 0.0,
-      sheen: 0.4,
-      sheenColor: new THREE.Color(isP1 ? 0xffd9bd : 0xe8b48c),
-      clearcoat: 0.07,
-      clearcoatRoughness: 0.7,
-    }),
-    skinShadowMat: new THREE.MeshStandardMaterial({
-      color: isP1 ? 0xc9906d : 0x9c6a4b,
       roughness: 0.68,
       metalness: 0.0,
+      envMapIntensity: 0.4,
     }),
-    noseMat: new THREE.MeshPhysicalMaterial({
-      color: isP1 ? 0xf2c09c : 0xd69a74,
+    skinShadowMat: new THREE.MeshStandardMaterial({
+      color: isP1 ? 0xb57f5c : 0x8a5c40,
+      roughness: 0.74,
+      metalness: 0.0,
+      envMapIntensity: 0.35,
+    }),
+    noseMat: new THREE.MeshStandardMaterial({
+      color: isP1 ? 0xe2ab84 : 0xc78a62,
       ...mapOnly(skinTex),
-      roughness: 0.5,
-      sheen: 0.3,
-      sheenColor: new THREE.Color(0xffc9a8),
-      clearcoat: 0.04,
-      clearcoatRoughness: 0.6,
+      roughness: 0.62,
+      metalness: 0.0,
+      envMapIntensity: 0.4,
     }),
-    lipMat: new THREE.MeshPhysicalMaterial({
-      color: isP1 ? 0xb26c5e : 0x9d5f4f,
-      roughness: 0.38,
-      sheen: 0.5,
-      sheenColor: new THREE.Color(0xff9d8a),
-      clearcoat: 0.45,
-      clearcoatRoughness: 0.4,
+    lipMat: new THREE.MeshStandardMaterial({
+      color: isP1 ? 0xa05f52 : 0x8f5546,
+      roughness: 0.52,
+      metalness: 0.0,
+      envMapIntensity: 0.45,
     }),
     mouthInteriorMat: new THREE.MeshStandardMaterial({
       color: 0x571118,
       roughness: 0.9,
       metalness: 0.0,
     }),
-    tongueMat: new THREE.MeshPhysicalMaterial({
-      color: 0xc06a6e,
-      roughness: 0.35,
-      clearcoat: 0.4,
-      clearcoatRoughness: 0.45,
+    tongueMat: new THREE.MeshStandardMaterial({
+      color: 0xae5f64,
+      roughness: 0.5,
+      metalness: 0.0,
+      envMapIntensity: 0.4,
     }),
     teethMat: new THREE.MeshStandardMaterial({
-      color: 0xf3ecdc,
-      roughness: 0.25,
+      color: 0xe8dfca,
+      roughness: 0.4,
       metalness: 0.0,
+      envMapIntensity: 0.5,
     }),
-    hairMat: new THREE.MeshPhysicalMaterial({
-      color: isP1 ? 0x20140f : 0x2a1b12,
+    hairMat: new THREE.MeshStandardMaterial({
+      color: isP1 ? 0x17100b : 0x20150e,
       ...mapBump(hairTex),
       bumpScale: 0.3,
-      roughness: 0.55,
+      roughness: 0.78,
       metalness: 0.0,
-      sheen: 0.4,
-      sheenColor: new THREE.Color(0x6e4f36),
-      clearcoat: 0.12,
-      clearcoatRoughness: 0.5,
+      envMapIntensity: 0.3,
     }),
     hairDarkMat: new THREE.MeshStandardMaterial({
       color: isP1 ? 0x17100c : 0x20140e,
@@ -526,24 +523,27 @@ export function createCharacterAvatarMaterials(index: number) {
       metalness: 0.0,
     }),
     eyeWhiteMat: new THREE.MeshPhysicalMaterial({
-      color: 0xf8f4ec,
-      roughness: 0.2,
+      color: 0xe9e2d4,
+      roughness: 0.34,
       metalness: 0.0,
-      clearcoat: 0.7,
-      clearcoatRoughness: 0.12,
+      clearcoat: 0.15,
+      clearcoatRoughness: 0.25,
+      envMapIntensity: 0.45,
     }),
     irisMat: new THREE.MeshPhysicalMaterial({
       color: irisTex ? 0xffffff : isP1 ? 0x5f7891 : 0x5a3a20,
       ...mapOnly(irisTex),
-      roughness: 0.22,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.1,
+      roughness: 0.3,
+      clearcoat: 0.5,
+      clearcoatRoughness: 0.2,
+      envMapIntensity: 0.7,
     }),
     pupilMat: new THREE.MeshPhysicalMaterial({
       color: 0x070505,
-      roughness: 0.1,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.05,
+      roughness: 0.18,
+      clearcoat: 0.6,
+      clearcoatRoughness: 0.1,
+      envMapIntensity: 0.7,
     }),
     blushMat: new THREE.MeshStandardMaterial({
       color: 0xffffff,
@@ -1378,7 +1378,8 @@ const HEAD_RZ = 0.117;
 function sculptHeadGeometry(
   overall: number,
   hairTuck: boolean,
-  seed: number
+  seed: number,
+  jawTaper = 0.3
 ): THREE.BufferGeometry {
   const geo = new THREE.SphereGeometry(1, 48, 36);
   const pos = geo.getAttribute('position');
@@ -1390,9 +1391,9 @@ function sculptHeadGeometry(
     let py = dy * HEAD_RY * overall;
     let pz = dz * HEAD_RZ * overall;
 
-    // Jaw taper: width closes down toward the chin
+    // Jaw taper: width closes down toward the chin (less taper = squarer male jaw)
     const jawT = ss(0.03, -0.17, py);
-    px *= 1 - 0.3 * jawT;
+    px *= 1 - jawTaper * jawT;
     // Cheekbone widening just below the eyes
     const cheek = Math.exp(-Math.pow(py + 0.035, 2) / 0.0018);
     px *= 1 + 0.045 * cheek;
@@ -1419,7 +1420,7 @@ function sculptHeadGeometry(
       // Hairline: front hairline high on the forehead, sweeping down the
       // temples into sideburns; back hair runs to the nape.
       const frontness = -dz;
-      const thr = 0.5 - frontness * 0.06 - Math.abs(dx) * 0.4;
+      const thr = 0.46 - frontness * 0.04 - Math.abs(dx) * 0.52;
       let keep = ss(thr - 0.06, thr + 0.06, dy);
       if (dz > 0.15) keep = Math.max(keep, ss(-0.92, -0.55, dy));
       const radial = 0.86 + 0.14 * keep;
@@ -1466,11 +1467,12 @@ function hairStrand(
 /** Builds one wide scared eye + its raised arched brow. Side s: -1 left, +1 right (character space). */
 function buildCharacterEye(
   mats: CharacterAvatarMaterials,
-  side: number
+  side: number,
+  isFemale: boolean
 ): CharacterEyeRig {
   const s = side;
   const group = new THREE.Group();
-  group.position.set(s * 0.0415, 0.018, -0.092);
+  group.position.set(s * 0.0415, 0.018, -0.0935);
   group.rotation.y = -s * 0.2;
 
   // Eyeball: sclera + iris group + dilated pupil + catchlights
@@ -1479,7 +1481,7 @@ function buildCharacterEye(
     new THREE.SphereGeometry(0.0135, 24, 18),
     mats.eyeWhiteMat
   );
-  sclera.scale.set(1.26, 0.92, 0.55);
+  sclera.scale.set(1.32, 0.92, 0.55);
   eyeballGroup.add(sclera);
 
   const irisGroup = new THREE.Group();
@@ -1498,7 +1500,7 @@ function buildCharacterEye(
   irisGroup.add(pupil);
   const catchlight = new THREE.Mesh(
     new THREE.SphereGeometry(0.0015, 8, 6),
-    new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false })
+    new THREE.MeshBasicMaterial({ color: 0xbfc9d1 })
   );
   catchlight.position.set(0.0026, 0.0028, -0.0026);
   irisGroup.add(catchlight);
@@ -1556,16 +1558,17 @@ function buildCharacterEye(
   // Brow: 3 tapered capsules on a slight arch — animator raises + tilts
   // (inner end up) for fear. Built in pivot space, not inside the eye group.
   const browGroup = new THREE.Group();
-  browGroup.position.set(s * 0.0425, 0.0495, -0.0935);
+  const browBaseY = isFemale ? 0.052 : 0.0475;
+  browGroup.position.set(s * 0.0425, browBaseY, -0.0905);
   browGroup.rotation.y = -s * 0.22;
-  browGroup.userData.baseY = 0.0495;
-  const browSegGeo = new THREE.CapsuleGeometry(0.0042, 0.017, 4, 10);
+  browGroup.userData.baseY = browBaseY;
+  const browSegGeo = new THREE.CapsuleGeometry(0.0029, 0.015, 4, 10);
   browSegGeo.rotateZ(Math.PI / 2); // lie along X
   const segScale = [0.72, 1.0, 0.8];
   for (let i = 0; i < 3; i++) {
     const seg = new THREE.Mesh(browSegGeo, mats.hairDarkMat);
-    seg.position.set((i - 1) * 0.0125, Math.abs(i - 1) === 1 ? -0.0012 : 0.0012, 0);
-    seg.scale.set(1, segScale[i], 0.55);
+    seg.position.set((i - 1) * 0.0115, Math.abs(i - 1) === 1 ? -0.0012 : 0.0012, 0);
+    seg.scale.set(1, segScale[i] * (isFemale ? 0.82 : 1.1), 0.5);
     browGroup.add(seg);
   }
 
@@ -1597,8 +1600,11 @@ function buildCharacterFace(
   const pivot = new THREE.Group();
   const { skinMat, skinShadowMat, noseMat, lipMat, hairMat } = mats;
 
-  // --- Skull + neck ---
-  const skull = new THREE.Mesh(sculptHeadGeometry(1, false, seed), skinMat);
+  // --- Skull + neck (P0 squarer male jaw, P1 softer female taper) ---
+  const skull = new THREE.Mesh(
+    sculptHeadGeometry(1, false, seed, isP1 ? 0.34 : 0.24),
+    skinMat
+  );
   pivot.add(skull);
   const neck = new THREE.Mesh(
     new THREE.CylinderGeometry(0.046, 0.058, 0.12, 20),
@@ -1610,8 +1616,8 @@ function buildCharacterFace(
   // --- Ears ---
   for (const s of [-1, 1]) {
     const ear = new THREE.Mesh(new THREE.SphereGeometry(0.0205, 16, 12), skinMat);
-    ear.scale.set(0.42, 1.08, 0.7);
-    ear.position.set(s * 0.102, -0.006, 0.004);
+    ear.scale.set(0.5, 1.05, 0.72);
+    ear.position.set(s * 0.104, -0.006, 0.004);
     ear.rotation.z = -s * 0.15;
     pivot.add(ear);
     const innerEar = new THREE.Mesh(
@@ -1676,8 +1682,8 @@ function buildCharacterFace(
   pivot.add(noseGroup);
 
   // --- Eyes + brows ---
-  const leftEye = buildCharacterEye(mats, -1);
-  const rightEye = buildCharacterEye(mats, 1);
+  const leftEye = buildCharacterEye(mats, -1, isP1);
+  const rightEye = buildCharacterEye(mats, 1, isP1);
   pivot.add(leftEye.group, rightEye.group, leftEye.browGroup, rightEye.browGroup);
 
   // --- Mouth + hinged jaw (gasp) ---
@@ -1691,10 +1697,10 @@ function buildCharacterFace(
   mouthInterior.position.set(0, 0.0005, 0.005);
   mouthGroup.add(mouthInterior);
   const teethTop = new THREE.Mesh(
-    new THREE.BoxGeometry(0.019, 0.0048, 0.0035),
+    new THREE.BoxGeometry(0.016, 0.0042, 0.003),
     mats.teethMat
   );
-  teethTop.position.set(0, 0.0048, 0.002);
+  teethTop.position.set(0, 0.0052, 0.0045);
   mouthGroup.add(teethTop);
   const upperLip = new THREE.Mesh(
     new THREE.TorusGeometry(0.0128, 0.0036, 8, 24, Math.PI * 0.92),
@@ -1733,7 +1739,7 @@ function buildCharacterFace(
   teethBottom.position.set(0, -0.0175, -0.04);
   jawGroup.add(teethBottom);
   const tongue = new THREE.Mesh(new THREE.SphereGeometry(0.0105, 16, 12), mats.tongueMat);
-  tongue.scale.set(1.15, 0.5, 0.85);
+  tongue.scale.set(1.05, 0.42, 0.8);
   tongue.position.set(0, -0.018, -0.03);
   tongue.userData.baseScale = tongue.scale.clone();
   jawGroup.add(tongue);
@@ -1779,17 +1785,17 @@ function buildCharacterFace(
       const lx = p.getX(i);
       const ly = p.getY(i);
       const taper = ly < -0.25 ? 1 - (-0.25 - ly) * 0.55 : 1;
-      p.setXYZ(i, lx * 0.104 * Math.max(0.45, taper), ly, p.getZ(i) * 0.062);
+      p.setXYZ(i, lx * 0.094 * Math.max(0.45, taper), ly, p.getZ(i) * 0.046);
     }
     backMassGeo.computeVertexNormals();
   }
   const backMass = new THREE.Mesh(backMassGeo, hairMat);
   if (isP1) {
     backMass.scale.set(1, 0.2, 1);
-    backMass.position.set(0, -0.02, 0.085);
+    backMass.position.set(0, -0.02, 0.088);
   } else {
     backMass.scale.set(1, 0.115, 1);
-    backMass.position.set(0, 0.045, 0.082);
+    backMass.position.set(0, 0.045, 0.084);
   }
   hairGroup.add(backMass);
 
@@ -1803,38 +1809,39 @@ function buildCharacterFace(
       const dy = 0.62 - f * 0.75;
       const dz = -Math.cos(az) * (0.72 - f * 1.35) + f * 0.45;
       const dx = Math.sin(az) * (0.72 - f * 0.4);
-      pts.push(capPoint(dx, dy, dz, 0.004 + Math.sin(f * Math.PI) * 0.006));
+      pts.push(capPoint(dx, dy, dz, 0.0015 + Math.sin(f * Math.PI) * 0.0025));
     }
-    hairGroup.add(hairStrand(pts, 0.0019, hairMat));
+    hairGroup.add(hairStrand(pts, 0.0016, hairMat));
   }
-  // Side locks framing the face (long for P1, jaw-length crop for P0)
+  // Side locks tucked behind the ear line, hugging the jaw sides
+  // (long for P1, jaw-length crop for P0) — never hanging over the cheek.
   for (const s of [-1, 1]) {
     const endY = isP1 ? -0.3 : -0.185;
     const lockPts = [
-      capPoint(s * 0.82, 0.3, -0.45, 0.006),
-      new THREE.Vector3(s * 0.114, -0.01, -0.072),
-      new THREE.Vector3(s * 0.107, -0.12, -0.052),
-      new THREE.Vector3(s * (isP1 ? 0.108 : 0.103), endY, isP1 ? -0.008 : -0.028),
+      capPoint(s * 0.85, 0.28, -0.3, 0.004),
+      new THREE.Vector3(s * 0.108, -0.02, 0.005),
+      new THREE.Vector3(s * 0.104, -0.13, 0.02),
+      new THREE.Vector3(s * (isP1 ? 0.103 : 0.1), endY, isP1 ? 0.035 : 0.03),
     ];
-    hairGroup.add(hairStrand(lockPts, 0.0036, hairMat));
+    hairGroup.add(hairStrand(lockPts, 0.0026, hairMat));
     const lockPts2 = lockPts.map(
-      (p) => new THREE.Vector3(p.x * 1.03, p.y - 0.012, p.z + 0.008)
+      (p) => new THREE.Vector3(p.x * 1.02, p.y - 0.014, p.z + 0.012)
     );
-    hairGroup.add(hairStrand(lockPts2, 0.0022, hairMat));
+    hairGroup.add(hairStrand(lockPts2, 0.0016, hairMat));
   }
   // Back strands hanging down (long waterfall for P1, short nape wisps for P0)
-  const backStrands = isP1 ? 11 : 5;
+  const backStrands = isP1 ? 20 : 8;
   for (let i = 0; i < backStrands; i++) {
-    const fx = (i / (backStrands - 1) - 0.5) * 1.5;
+    const fx = (i / (backStrands - 1) - 0.5) * 1.9;
     const endY = (isP1 ? -0.34 : -0.17) - rnd() * 0.05;
     const wave = (rnd() - 0.5) * 0.02;
     const pts = [
-      capPoint(fx * 0.6, 0.42, 0.85, 0.005),
-      new THREE.Vector3(fx * 0.085, 0.02, 0.122),
-      new THREE.Vector3(fx * 0.082 + wave, -0.16, 0.128),
-      new THREE.Vector3(fx * 0.078 - wave, endY, 0.12),
+      capPoint(fx * 0.55, 0.42, 0.85, 0.003),
+      new THREE.Vector3(fx * 0.05, 0.02, 0.118),
+      new THREE.Vector3(fx * 0.048 + wave, -0.16, 0.124),
+      new THREE.Vector3(fx * 0.046 - wave, endY, 0.116),
     ];
-    hairGroup.add(hairStrand(pts, isP1 ? 0.003 : 0.0024, hairMat));
+    hairGroup.add(hairStrand(pts, isP1 ? 0.0026 : 0.0022, hairMat));
   }
   // Damp forehead strands clinging down (sweated-through fear)
   for (const s of [-1, 1]) {
@@ -1849,13 +1856,13 @@ function buildCharacterFace(
   for (let i = 0; i < 4; i++) {
     const dx = (rnd() - 0.5) * 0.9;
     const dz = (rnd() - 0.5) * 0.9;
-    const base = capPoint(dx, 0.85, dz, 0.006);
+    const base = capPoint(dx, 0.85, dz, 0.003);
     const tip = base.clone();
-    tip.x += (rnd() - 0.5) * 0.03;
-    tip.y += 0.026 + rnd() * 0.014;
-    tip.z += (rnd() - 0.5) * 0.03;
+    tip.x += (rnd() - 0.5) * 0.045;
+    tip.y += 0.01 + rnd() * 0.008;
+    tip.z += (rnd() - 0.5) * 0.045;
     hairGroup.add(
-      hairStrand([base, base.clone().lerp(tip, 0.55), tip], 0.0011, hairMat)
+      hairStrand([base, base.clone().lerp(tip, 0.55), tip], 0.0009, hairMat)
     );
   }
   pivot.add(hairGroup);
@@ -1907,24 +1914,29 @@ function gaspCycle(t: number, seed: number): GaspCycle {
   };
 }
 
-/** Closed-form blink schedule: 0 open … 1 fully closed. */
-function blinkClosed(t: number, seed: number, fear: number): number {
+/**
+ * Closed-form blink schedule: 0 open … 1 fully closed.
+ * Deliberately SEEDLESS: every character (and every multiplayer client
+ * driving the face from wall-clock time) shares one blink schedule, and
+ * both eyes use the identical closed amount — blinks stay in sync.
+ */
+function blinkClosed(t: number, fear: number): number {
   const period = 2.7;
   const dur = 0.17 - 0.04 * fear;
-  const t0 = 1.2 + seed * 0.5;
+  const t0 = 1.2;
   let amount = 0;
   const kCenter = Math.floor((t - t0) / period);
   for (let k = kCenter - 1; k <= kCenter + 1; k++) {
     if (k < 0) continue;
     // Calm characters skip some blinks; scared ones blink at nearly every slot
-    if (hash01(seed * 31.7 + k * 7.3) > 0.5 + 0.48 * fear) continue;
-    const start = t0 + k * period + (hash01(seed * 17.1 + k * 3.9) - 0.5) * 1.1;
+    if (hash01(k * 7.3 + 11.7) > 0.5 + 0.48 * fear) continue;
+    const start = t0 + k * period + (hash01(k * 3.9 + 23.1) - 0.5) * 1.1;
     const p = (t - start) / dur;
     if (p >= 0 && p <= 1) {
       amount = Math.max(amount, Math.pow(Math.sin(Math.PI * p), 1.35));
     }
     // Occasional nervous double-blink
-    if (hash01(seed * 7.9 + k * 5.1) > 0.68) {
+    if (hash01(k * 5.1 + 41.3) > 0.68) {
       const p2 = (t - start - 0.3) / (dur * 0.75);
       if (p2 >= 0 && p2 <= 1) {
         amount = Math.max(amount, 0.8 * Math.pow(Math.sin(Math.PI * p2), 1.35));
@@ -1934,7 +1946,7 @@ function blinkClosed(t: number, seed: number, fear: number): number {
   return Math.max(0, Math.min(1, amount));
 }
 
-/** Drives one eye (blink lag gives each eye its own micro-timing). */
+/** Drives one eye with the shared synced blink amount. */
 function animateEye(
   eye: CharacterEyeRig,
   closed: number,
@@ -1984,7 +1996,7 @@ export function animateCharacterAvatarFace(
   const fear =
     fear01 !== undefined
       ? Math.max(0, Math.min(1, fear01))
-      : Math.max(0, Math.min(1, 0.74 + 0.26 * Math.sin(t * 0.21 + seed * 1.7)));
+      : Math.max(0, Math.min(1, 0.78 + 0.22 * Math.sin(t * 0.21)));
   const gasp = gaspCycle(t, seed);
   const pant =
     (1 - gasp.env) * (0.5 + 0.5 * Math.sin(t * Math.PI * 2 * 1.45 + seed));
@@ -2007,16 +2019,14 @@ export function animateCharacterAvatarFace(
   const gazeX = (fromX + (toX - fromX) * saccade) * gazeLock;
   const gazeY = (fromY + (toY - fromY) * saccade) * gazeLock;
 
+  // One synced blink for both eyes (and, via wall-clock self-drive, for
+  // every character on every multiplayer client).
+  const blink = Math.max(
+    0,
+    Math.min(1, blinkClosed(t, fear) + gasp.flinch * 0.55)
+  );
   for (const eye of [face.leftEye, face.rightEye]) {
-    const lag = eye.side > 0 ? 0.018 : 0;
-    const closed = Math.max(
-      0,
-      Math.min(
-        1,
-        blinkClosed(t - lag, seed + eye.side * 0.37, fear) + gasp.flinch * 0.55
-      )
-    );
-    animateEye(eye, closed, gazeX, gazeY, fear, gasp.env, t);
+    animateEye(eye, blink, gazeX, gazeY, fear, gasp.env, t);
   }
 
   // Jaw + mouth interior + tongue
@@ -2414,7 +2424,9 @@ export function createCharacterAvatar(
   if (skullMesh instanceof THREE.Mesh) {
     skullMesh.onBeforeRender = () => {
       if (!face.manual) {
-        animateCharacterAvatarFace(rig, performance.now() / 1000);
+        // Wall-clock epoch (not performance.now): every multiplayer client
+        // evaluates the same blink/gasp schedules at the same instant.
+        animateCharacterAvatarFace(rig, Date.now() / 1000);
       }
     };
   }
