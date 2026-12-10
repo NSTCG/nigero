@@ -7,13 +7,15 @@ import { LabLayout, PlayerSnapshot } from '../types';
  * ----------------------------------------------------------------------------
  * ALL character generation lives in THIS file and nowhere else:
  *   • 3D model generation  — lofted-surface geometry, sculpted hand rigs,
- *     the luxury bio-watch mesh, and the semi-body avatar (torso/head/visor)
- *     used for the partner (and the local player in split-screen).
+ *     the luxury bio-watch mesh, and the semi-body avatar (tactical torso +
+ *     realistic human head with hair, blinking terrified eyes and a gasping
+ *     jaw) used for the partner (and the local player in split-screen).
  *   • Texture generation   — the circular bio-watch radar texture
- *     (`WristWatchRenderer`), consumed by the watch mesh screen.
- *   • Shaders / materials  — every character material (suit, plate, visor,
- *     skin, glove, titanium, glow accents, camera fade curtain) is defined
- *     by the factories below, so the couple's look is tuned in one place.
+ *     (`WristWatchRenderer`), consumed by the watch mesh screen, plus the
+ *     procedural skin/hair/suit/iris maps painted below.
+ *   • Shaders / materials  — every character material (suit, plate, visor
+ *     glow, skin, hair, eyes, glove, titanium, camera fade curtain) is
+ *     defined by the factories below, so the couple's look is tuned in one place.
  *
  * `playerController.ts` keeps only controller logic (movement, camera,
  * state, animation timing) and imports the generated rigs from here.
@@ -184,23 +186,260 @@ export function createHandMaterials(isLeft: boolean) {
   };
 }
 
+// ============================================================================
+// PROCEDURAL TEXTURE HELPERS (skin pores / hair streaks / suit weave / iris)
+// Canvas-generated at runtime; every helper returns null outside the browser
+// (Node tests) so materials simply fall back to flat colours there.
+// ============================================================================
+
+function mulberry32(seed: number): () => number {
+  let s = seed | 0;
+  return () => {
+    s = (s + 0x6d2b79f5) | 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** Smoothstep that also works with a > b (reversed edges). */
+function ss(a: number, b: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+}
+
+/** Deterministic 0..1 hash — the face animator is a pure function of time. */
+function hash01(n: number): number {
+  const s = Math.sin(n * 127.1 + 311.7) * 43758.5453123;
+  return s - Math.floor(s);
+}
+
+function makeCanvasTexture(
+  size: number,
+  draw: (ctx: CanvasRenderingContext2D, size: number) => void,
+  repeat = 1
+): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  draw(ctx, size);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(repeat, repeat);
+  tex.anisotropy = 4;
+  return tex;
+}
+
+/** Near-white luminance skin: mottling + pores + freckles, tinted by material colour. */
+function createSkinTexture(seed: number): THREE.CanvasTexture | null {
+  return makeCanvasTexture(512, (ctx, size) => {
+    const rnd = mulberry32(seed);
+    ctx.fillStyle = '#f4ece4';
+    ctx.fillRect(0, 0, size, size);
+    // Soft tonal blotches (sub-surface variation)
+    for (let i = 0; i < 46; i++) {
+      const x = rnd() * size;
+      const y = rnd() * size;
+      const r = 30 + rnd() * 90;
+      const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+      const dark = rnd() > 0.5;
+      g.addColorStop(0, dark ? 'rgba(146,110,88,0.10)' : 'rgba(255,255,255,0.10)');
+      g.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    // Pores / fine grain
+    for (let i = 0; i < 3200; i++) {
+      ctx.fillStyle =
+        rnd() > 0.5 ? 'rgba(90,64,46,0.07)' : 'rgba(255,255,255,0.08)';
+      ctx.fillRect(rnd() * size, rnd() * size, 1.4, 1.4);
+    }
+    // Freckle clusters
+    for (let c = 0; c < 9; c++) {
+      const cx = rnd() * size;
+      const cy = rnd() * size;
+      for (let i = 0; i < 26; i++) {
+        const a = rnd() * Math.PI * 2;
+        const d = rnd() * 26;
+        ctx.fillStyle = `rgba(122,78,46,${0.10 + rnd() * 0.20})`;
+        ctx.beginPath();
+        ctx.arc(cx + Math.cos(a) * d, cy + Math.sin(a) * d * 0.6, 0.7 + rnd() * 1.3, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    // Faint facial flush bands (cheeks read through the tint)
+    for (const fx of [0.28, 0.72]) {
+      const g = ctx.createRadialGradient(size * fx, size * 0.58, 2, size * fx, size * 0.58, 52);
+      g.addColorStop(0, 'rgba(214,120,92,0.13)');
+      g.addColorStop(1, 'rgba(214,120,92,0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(size * fx - 54, size * 0.58 - 54, 108, 108);
+    }
+  });
+}
+
+/** Vertical hair streaks (lightness map — hair colour comes from the material). */
+function createHairTexture(seed: number): THREE.CanvasTexture | null {
+  return makeCanvasTexture(
+    256,
+    (ctx, size) => {
+      const rnd = mulberry32(seed);
+      ctx.fillStyle = '#c9c9c9';
+      ctx.fillRect(0, 0, size, size);
+      for (let i = 0; i < 900; i++) {
+        const x = rnd() * size;
+        const y = rnd() * size;
+        const len = 14 + rnd() * 46;
+        const light = rnd() > 0.45;
+        ctx.strokeStyle = light
+          ? `rgba(255,255,255,${0.10 + rnd() * 0.22})`
+          : `rgba(40,40,40,${0.12 + rnd() * 0.26})`;
+        ctx.lineWidth = 0.8 + rnd() * 1.6;
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        ctx.lineTo(x + (rnd() - 0.5) * 5, y + len);
+        ctx.stroke();
+      }
+    },
+    3
+  );
+}
+
+/** Tactical suit weave + panel seams (lightness map, tinted by suit colour). */
+function createSuitTexture(seed: number): THREE.CanvasTexture | null {
+  return makeCanvasTexture(
+    256,
+    (ctx, size) => {
+      const rnd = mulberry32(seed);
+      ctx.fillStyle = '#c4cdd4';
+      ctx.fillRect(0, 0, size, size);
+      // Woven checker grain
+      for (let y = 0; y < size; y += 3) {
+        for (let x = 0; x < size; x += 3) {
+          if (((x / 3 + y / 3) | 0) % 2 === 0) {
+            ctx.fillStyle = 'rgba(255,255,255,0.05)';
+          } else {
+            ctx.fillStyle = 'rgba(0,0,0,0.07)';
+          }
+          ctx.fillRect(x, y, 3, 3);
+        }
+      }
+      // Scuff noise
+      for (let i = 0; i < 700; i++) {
+        ctx.fillStyle = rnd() > 0.5 ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.08)';
+        ctx.fillRect(rnd() * size, rnd() * size, 1 + rnd() * 3, 1);
+      }
+      // Panel seams + stitching
+      ctx.fillStyle = 'rgba(10,14,18,0.55)';
+      for (const sy of [0.24, 0.52, 0.78]) ctx.fillRect(0, size * sy, size, 2.5);
+      ctx.fillStyle = 'rgba(230,240,248,0.35)';
+      for (let x = 2; x < size; x += 7) {
+        for (const sy of [0.24, 0.52, 0.78]) ctx.fillRect(x, size * sy - 4, 3, 1.6);
+      }
+    },
+    2
+  );
+}
+
+/** Radial iris fibres + dark limbal ring, drawn in true iris colours. */
+function createIrisTexture(baseColor: string, seed: number): THREE.CanvasTexture | null {
+  return makeCanvasTexture(128, (ctx, size) => {
+    const rnd = mulberry32(seed);
+    const cx = size / 2;
+    const cy = size / 2;
+    const grad = ctx.createRadialGradient(cx, cy, 2, cx, cy, size / 2);
+    grad.addColorStop(0, '#1a0f08');
+    grad.addColorStop(0.35, baseColor);
+    grad.addColorStop(0.82, baseColor);
+    grad.addColorStop(1, '#0a0605');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(cx, cy, size / 2, 0, Math.PI * 2);
+    ctx.fill();
+    // Fibres
+    for (let i = 0; i < 260; i++) {
+      const a = rnd() * Math.PI * 2;
+      const r0 = size * 0.10 + rnd() * size * 0.12;
+      const r1 = size * 0.34 + rnd() * size * 0.15;
+      ctx.strokeStyle =
+        rnd() > 0.5
+          ? `rgba(255,236,200,${0.10 + rnd() * 0.22})`
+          : `rgba(0,0,0,${0.14 + rnd() * 0.26})`;
+      ctx.lineWidth = 0.8 + rnd() * 1.2;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0);
+      ctx.lineTo(cx + Math.cos(a) * r1, cy + Math.sin(a) * r1);
+      ctx.stroke();
+    }
+    // Collarette ring
+    ctx.strokeStyle = 'rgba(0,0,0,0.35)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(cx, cy, size * 0.20, 0, Math.PI * 2);
+    ctx.stroke();
+    // Limbal ring
+    ctx.strokeStyle = 'rgba(5,3,2,0.85)';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.arc(cx, cy, size * 0.475, 0, Math.PI * 2);
+    ctx.stroke();
+  });
+}
+
+/** Soft radial blush sprite (alpha fades out — no hard disc edge). */
+function createBlushTexture(): THREE.CanvasTexture | null {
+  return makeCanvasTexture(128, (ctx, size) => {
+    const g = ctx.createRadialGradient(size / 2, size / 2, 2, size / 2, size / 2, size / 2);
+    g.addColorStop(0, 'rgba(232,110,84,0.75)');
+    g.addColorStop(0.55, 'rgba(220,96,74,0.32)');
+    g.addColorStop(1, 'rgba(220,96,74,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, size, size);
+  });
+}
+
 /**
  * Semi-body avatar materials for Player (index 0) / Partner (index 1).
  * `suitColor` is the character's identity accent used by the visor/glow.
+ * The couple get distinct skin / hair / iris identities (P0 warm-tan +
+ * dark brown hair, P1 light skin + black hair + slate eyes) so the two
+ * silhouettes never read as clones.
  */
 export function createCharacterAvatarMaterials(index: number) {
   const suitColor = getCharacterAccentColor(index);
+  const isP1 = index !== 0;
+  const skinTex = createSkinTexture(index * 7919 + 13);
+  const hairTex = createHairTexture(index * 104729 + 7);
+  const suitTex = createSuitTexture(index * 31 + 5);
+  const blushTex = createBlushTexture();
+  const irisTex = createIrisTexture(isP1 ? '#5f7891' : '#5a3a20', index * 911 + 3);
+  const skinColor = isP1 ? 0xe9b48f : 0xc98a64;
+  // Only pass map keys when a canvas texture exists (avoids undefined-map warnings)
+  const mapBump = (tex: THREE.Texture | null) =>
+    tex ? { map: tex, bumpMap: tex } : {};
+  const mapOnly = (tex: THREE.Texture | null) => (tex ? { map: tex } : {});
   return {
     suitColor,
     suitMat: new THREE.MeshStandardMaterial({
-      color: 0x1a242c,
-      roughness: 0.62,
-      metalness: 0.28,
+      color: 0x2a3641,
+      ...mapBump(suitTex),
+      bumpScale: 0.25,
+      roughness: 0.78,
+      metalness: 0.18,
     }),
-    plateMat: new THREE.MeshStandardMaterial({
-      color: 0x344350,
-      roughness: 0.32,
-      metalness: 0.74,
+    plateMat: new THREE.MeshPhysicalMaterial({
+      color: 0x46586a,
+      roughness: 0.3,
+      metalness: 0.82,
+      clearcoat: 0.55,
+      clearcoatRoughness: 0.35,
     }),
     darkTrimMat: new THREE.MeshStandardMaterial({
       color: 0x10171d,
@@ -219,6 +458,114 @@ export function createCharacterAvatarMaterials(index: number) {
       emissive: suitColor,
       emissiveIntensity: 1.15,
       roughness: 0.2,
+    }),
+    // ---- Human face set (realistic head) ----
+    skinMat: new THREE.MeshPhysicalMaterial({
+      color: skinColor,
+      ...mapBump(skinTex),
+      bumpScale: 0.18,
+      roughness: 0.52,
+      metalness: 0.0,
+      sheen: 0.4,
+      sheenColor: new THREE.Color(isP1 ? 0xffd9bd : 0xe8b48c),
+      clearcoat: 0.07,
+      clearcoatRoughness: 0.7,
+    }),
+    skinShadowMat: new THREE.MeshStandardMaterial({
+      color: isP1 ? 0xc9906d : 0x9c6a4b,
+      roughness: 0.68,
+      metalness: 0.0,
+    }),
+    noseMat: new THREE.MeshPhysicalMaterial({
+      color: isP1 ? 0xf2c09c : 0xd69a74,
+      ...mapOnly(skinTex),
+      roughness: 0.5,
+      sheen: 0.3,
+      sheenColor: new THREE.Color(0xffc9a8),
+      clearcoat: 0.04,
+      clearcoatRoughness: 0.6,
+    }),
+    lipMat: new THREE.MeshPhysicalMaterial({
+      color: isP1 ? 0xb26c5e : 0x9d5f4f,
+      roughness: 0.38,
+      sheen: 0.5,
+      sheenColor: new THREE.Color(0xff9d8a),
+      clearcoat: 0.45,
+      clearcoatRoughness: 0.4,
+    }),
+    mouthInteriorMat: new THREE.MeshStandardMaterial({
+      color: 0x571118,
+      roughness: 0.9,
+      metalness: 0.0,
+    }),
+    tongueMat: new THREE.MeshPhysicalMaterial({
+      color: 0xc06a6e,
+      roughness: 0.35,
+      clearcoat: 0.4,
+      clearcoatRoughness: 0.45,
+    }),
+    teethMat: new THREE.MeshStandardMaterial({
+      color: 0xf3ecdc,
+      roughness: 0.25,
+      metalness: 0.0,
+    }),
+    hairMat: new THREE.MeshPhysicalMaterial({
+      color: isP1 ? 0x20140f : 0x2a1b12,
+      ...mapBump(hairTex),
+      bumpScale: 0.3,
+      roughness: 0.55,
+      metalness: 0.0,
+      sheen: 0.4,
+      sheenColor: new THREE.Color(0x6e4f36),
+      clearcoat: 0.12,
+      clearcoatRoughness: 0.5,
+    }),
+    hairDarkMat: new THREE.MeshStandardMaterial({
+      color: isP1 ? 0x17100c : 0x20140e,
+      roughness: 0.78,
+      metalness: 0.0,
+    }),
+    eyeWhiteMat: new THREE.MeshPhysicalMaterial({
+      color: 0xf8f4ec,
+      roughness: 0.2,
+      metalness: 0.0,
+      clearcoat: 0.7,
+      clearcoatRoughness: 0.12,
+    }),
+    irisMat: new THREE.MeshPhysicalMaterial({
+      color: irisTex ? 0xffffff : isP1 ? 0x5f7891 : 0x5a3a20,
+      ...mapOnly(irisTex),
+      roughness: 0.22,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.1,
+    }),
+    pupilMat: new THREE.MeshPhysicalMaterial({
+      color: 0x070505,
+      roughness: 0.1,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.05,
+    }),
+    blushMat: new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      ...mapOnly(blushTex),
+      transparent: true,
+      opacity: blushTex ? 0.26 : 0,
+      depthWrite: false,
+      roughness: 1.0,
+      metalness: 0.0,
+    }),
+    sweatMat: new THREE.MeshPhysicalMaterial({
+      color: 0xdcedff,
+      transparent: true,
+      opacity: 0.55,
+      roughness: 0.05,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.05,
+    }),
+    nostrilMat: new THREE.MeshStandardMaterial({
+      color: 0x2b130d,
+      roughness: 0.95,
+      metalness: 0.0,
     }),
   };
 }
@@ -934,10 +1281,60 @@ export function createFirstPersonCharacterHands(
 // MODEL GENERATION — SEMI-BODY AVATAR (Partner body / split-screen body)
 // ============================================================================
 
+/** One wide, terrified eye: eyeball + retracting upper lid + raised brow. */
+export interface CharacterEyeRig {
+  /** Eye root on the face (yawed to skull curvature). */
+  group: THREE.Group;
+  /** Sclera + iris + pupil (squashed vertically by the blink). */
+  eyeballGroup: THREE.Group;
+  /** Iris + pupil + highlights — darted around by scared saccades. */
+  irisGroup: THREE.Group;
+  pupil: THREE.Mesh;
+  /** Skin lid + lash line; retracts wide when scared, drops on blink. */
+  upperLidGroup: THREE.Group;
+  lowerLid: THREE.Mesh;
+  /** Arched, inner-raised brow (fear). Position/tilt driven per-frame. */
+  browGroup: THREE.Group;
+  side: number;
+}
+
+/** Everything the self-driving terrified-face animator touches. */
+export interface CharacterFaceRig {
+  /** Inner head pivot inside `headGroup` — recoil/tremble lives here so it
+   *  never fights the controller's pitch writes on `headGroup` itself. */
+  pivot: THREE.Group;
+  leftEye: CharacterEyeRig;
+  rightEye: CharacterEyeRig;
+  jawGroup: THREE.Group;
+  mouthInterior: THREE.Mesh;
+  tongue: THREE.Mesh;
+  nostrilWingL: THREE.Mesh;
+  nostrilWingR: THREE.Mesh;
+  hairGroup: THREE.Group;
+  /** Sweat beads (forehead/temple) that swell through each gasp. */
+  sweatBeads: THREE.Mesh[];
+  /** Temple bead that slides down mid-exhale. */
+  sweatRunner: THREE.Mesh;
+  /** Per-character animation phase offset so the couple never sync. */
+  seed: number;
+  /** When true, `onBeforeRender` self-drive is suspended (manual posing). */
+  manual: boolean;
+}
+
+/** Chest parts the gasp synchronises with (breath expansion + glow pulse). */
+export interface CharacterBreathRig {
+  chestPlate: THREE.Mesh;
+  pecL: THREE.Mesh;
+  pecR: THREE.Mesh;
+  collarRing: THREE.Mesh;
+  shoulderL: THREE.Mesh;
+  shoulderR: THREE.Mesh;
+}
+
 export interface CharacterAvatarRig {
   /** Detached 6DoF torso shell (lofted bust + plate + glow core). */
   torsoGroup: THREE.Group;
-  /** Sculpted helmet/head with panoramic visor. Pitch is driven by controller. */
+  /** Sculpted human head (skin, hair, eyes, gasping jaw). Pitch by controller. */
   headGroup: THREE.Group;
   /** Same sculpted hands as first-person, posed in body space. */
   leftHand: RealisticHandRig;
@@ -947,13 +1344,757 @@ export interface CharacterAvatarRig {
   /** Pulsing SOS beacon ring shown while this character is downed. */
   sosRing: THREE.Mesh;
   materials: CharacterAvatarMaterials;
+  /** Live face rig (eyes / jaw / hair / sweat) for external posing. */
+  face: CharacterFaceRig;
+  /** Chest parts animated with the gasp cycle. */
+  breath: CharacterBreathRig;
+  /**
+   * Drive the terrified face (blinking, darting gaze, gasping jaw, chest
+   * breath) at `timeSec`. Pure function of time — call it from a render
+   * loop, or let the built-in `onBeforeRender` self-drive handle it.
+   * `fear01` 0..1 scales blink rate, brow raise, pupil dilation, tremble
+   * (defaults to a slowly breathing scared baseline when omitted).
+   */
+  updateFace: (timeSec: number, fear01?: number) => void;
+}
+
+// ============================================================================
+// HUMAN HEAD — sculpted skull, hair, terrified eyes, gasping jaw
+// Face front is -Z, up is +Y (matches the old helmet/visor orientation so
+// controller pitch/down poses keep working unchanged).
+// ============================================================================
+
+const HEAD_RX = 0.108;
+const HEAD_RY = 0.158;
+const HEAD_RZ = 0.117;
+
+/**
+ * Deforms a unit sphere into an anatomical head: jaw taper, cheekbone
+ * widening, flattened face plane, receding forehead/chin. With `hairTuck`
+ * the same sculpt (slightly larger) becomes the hair cap — vertices below
+ * the hairline curve are radially tucked inside the skull so the cap edge
+ * reads as a natural hairline, and clump waves give the hair volume.
+ */
+function sculptHeadGeometry(
+  overall: number,
+  hairTuck: boolean,
+  seed: number
+): THREE.BufferGeometry {
+  const geo = new THREE.SphereGeometry(1, 48, 36);
+  const pos = geo.getAttribute('position');
+  for (let i = 0; i < pos.count; i++) {
+    const dx = pos.getX(i);
+    const dy = pos.getY(i);
+    const dz = pos.getZ(i);
+    let px = dx * HEAD_RX * overall;
+    let py = dy * HEAD_RY * overall;
+    let pz = dz * HEAD_RZ * overall;
+
+    // Jaw taper: width closes down toward the chin
+    const jawT = ss(0.03, -0.17, py);
+    px *= 1 - 0.3 * jawT;
+    // Cheekbone widening just below the eyes
+    const cheek = Math.exp(-Math.pow(py + 0.035, 2) / 0.0018);
+    px *= 1 + 0.045 * cheek;
+    // Flatten the face plane, recede forehead + chin
+    if (pz < 0) {
+      const faceW = ss(0.0, -0.1, pz);
+      pz *= 1 - 0.1 * faceW;
+      pz += ss(0.055, 0.16, py) * ss(-0.03, -0.09, pz) * 0.016;
+      pz += ss(-0.1, -0.17, py) * 0.012 * faceW;
+    }
+    // Fuller occiput at the back-low skull
+    if (pz > 0) pz *= 1 + 0.03 * ss(-0.02, -0.14, py);
+
+    if (hairTuck) {
+      // Sculpted clump waves
+      const clump =
+        1 +
+        0.028 *
+          Math.sin(Math.atan2(dz, dx) * 7 + dy * 8 + seed) *
+          Math.sin(dy * 11 + seed * 2);
+      px *= clump;
+      py *= clump;
+      pz *= clump;
+      // Hairline: front hairline high on the forehead, sweeping down the
+      // temples into sideburns; back hair runs to the nape.
+      const frontness = -dz;
+      const thr = 0.5 - frontness * 0.06 - Math.abs(dx) * 0.4;
+      let keep = ss(thr - 0.06, thr + 0.06, dy);
+      if (dz > 0.15) keep = Math.max(keep, ss(-0.92, -0.55, dy));
+      const radial = 0.86 + 0.14 * keep;
+      px *= radial;
+      py *= radial;
+      pz *= radial;
+    }
+    pos.setXYZ(i, px, py, pz);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** Point on the hair-cap ellipsoid for direction (dx,dy,dz), lifted outward. */
+function capPoint(
+  dx: number,
+  dy: number,
+  dz: number,
+  lift: number
+): THREE.Vector3 {
+  const len = Math.hypot(dx, dy, dz) || 1;
+  const nx = dx / len;
+  const ny = dy / len;
+  const nz = dz / len;
+  const o = 1.05 + lift;
+  return new THREE.Vector3(
+    nx * HEAD_RX * o,
+    ny * HEAD_RY * o + 0.004,
+    nz * HEAD_RZ * o + 0.008
+  );
+}
+
+/** One tapered-looking hair strand: tube along a smooth curve through points. */
+function hairStrand(
+  points: THREE.Vector3[],
+  radius: number,
+  mat: THREE.Material
+): THREE.Mesh {
+  const curve = new THREE.CatmullRomCurve3(points);
+  const geo = new THREE.TubeGeometry(curve, 16, radius, 5, false);
+  return new THREE.Mesh(geo, mat);
+}
+
+/** Builds one wide scared eye + its raised arched brow. Side s: -1 left, +1 right (character space). */
+function buildCharacterEye(
+  mats: CharacterAvatarMaterials,
+  side: number
+): CharacterEyeRig {
+  const s = side;
+  const group = new THREE.Group();
+  group.position.set(s * 0.0415, 0.018, -0.092);
+  group.rotation.y = -s * 0.2;
+
+  // Eyeball: sclera + iris group + dilated pupil + catchlights
+  const eyeballGroup = new THREE.Group();
+  const sclera = new THREE.Mesh(
+    new THREE.SphereGeometry(0.0135, 24, 18),
+    mats.eyeWhiteMat
+  );
+  sclera.scale.set(1.26, 0.92, 0.55);
+  eyeballGroup.add(sclera);
+
+  const irisGroup = new THREE.Group();
+  irisGroup.position.set(0, 0, -0.0072);
+  irisGroup.userData.baseZ = -0.0072;
+  const iris = new THREE.Mesh(new THREE.CircleGeometry(0.0063, 24), mats.irisMat);
+  iris.rotation.y = Math.PI;
+  iris.position.z = -0.0012;
+  irisGroup.add(iris);
+  const pupil = new THREE.Mesh(
+    new THREE.CircleGeometry(0.0038, 20),
+    mats.pupilMat
+  );
+  pupil.rotation.y = Math.PI;
+  pupil.position.z = -0.0021;
+  irisGroup.add(pupil);
+  const catchlight = new THREE.Mesh(
+    new THREE.SphereGeometry(0.0015, 8, 6),
+    new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false })
+  );
+  catchlight.position.set(0.0026, 0.0028, -0.0026);
+  irisGroup.add(catchlight);
+  const catchlight2 = new THREE.Mesh(
+    new THREE.SphereGeometry(0.0008, 8, 6),
+    catchlight.material
+  );
+  catchlight2.position.set(-0.002, -0.0018, -0.0026);
+  irisGroup.add(catchlight2);
+  eyeballGroup.add(irisGroup);
+  group.add(eyeballGroup);
+
+  // Upper lid: skin ellipsoid riding over the top of the eyeball. Retracted
+  // high (scared sclera show) at rest; drops to cover the eye on blink.
+  const upperLidGroup = new THREE.Group();
+  upperLidGroup.position.set(0, 0.004, -0.004);
+  upperLidGroup.userData.baseY = 0.004;
+  const lidMesh = new THREE.Mesh(
+    new THREE.SphereGeometry(0.0148, 24, 16),
+    mats.noseMat
+  );
+  lidMesh.scale.set(1.32, 0.8, 0.5);
+  lidMesh.position.set(0, 0.0115, 0.001);
+  upperLidGroup.add(lidMesh);
+  // Lash line rides the lid's lower edge
+  const lash = new THREE.Mesh(
+    new THREE.TorusGeometry(0.0138, 0.0017, 6, 24, Math.PI * 0.92),
+    mats.hairDarkMat
+  );
+  lash.scale.set(1.28, 0.72, 1);
+  lash.position.set(0, 0.0, -0.009);
+  upperLidGroup.add(lash);
+  group.add(upperLidGroup);
+
+  // Lower lid: tense, slightly raised when scared
+  const lowerLid = new THREE.Mesh(
+    new THREE.TorusGeometry(0.0132, 0.0026, 8, 24, Math.PI * 0.8),
+    mats.noseMat
+  );
+  lowerLid.rotation.z = Math.PI * 1.1;
+  lowerLid.scale.set(1.24, 0.62, 1);
+  lowerLid.position.set(0, -0.001, -0.0075);
+  lowerLid.userData.baseY = -0.001;
+  group.add(lowerLid);
+
+  // Tear duct hint at the inner corner
+  const tearDuct = new THREE.Mesh(
+    new THREE.SphereGeometry(0.0021, 8, 6),
+    mats.lipMat
+  );
+  tearDuct.scale.set(1, 0.7, 0.5);
+  tearDuct.position.set(-s * 0.0145, -0.0005, -0.0068);
+  group.add(tearDuct);
+
+  // Brow: 3 tapered capsules on a slight arch — animator raises + tilts
+  // (inner end up) for fear. Built in pivot space, not inside the eye group.
+  const browGroup = new THREE.Group();
+  browGroup.position.set(s * 0.0425, 0.0495, -0.0935);
+  browGroup.rotation.y = -s * 0.22;
+  browGroup.userData.baseY = 0.0495;
+  const browSegGeo = new THREE.CapsuleGeometry(0.0042, 0.017, 4, 10);
+  browSegGeo.rotateZ(Math.PI / 2); // lie along X
+  const segScale = [0.72, 1.0, 0.8];
+  for (let i = 0; i < 3; i++) {
+    const seg = new THREE.Mesh(browSegGeo, mats.hairDarkMat);
+    seg.position.set((i - 1) * 0.0125, Math.abs(i - 1) === 1 ? -0.0012 : 0.0012, 0);
+    seg.scale.set(1, segScale[i], 0.55);
+    browGroup.add(seg);
+  }
+
+  return {
+    group,
+    eyeballGroup,
+    irisGroup,
+    pupil,
+    upperLidGroup,
+    lowerLid,
+    browGroup,
+    side: s,
+  };
+}
+
+/**
+ * Builds the full human head in `pivot` space: sculpted skin skull, ears,
+ * nose, terrified eyes/brows, gasping jaw with mouth interior/tongue/teeth,
+ * flushed cheeks, sweat beads, and layered hair (cap + clumps + strands;
+ * Partner P1 gets long hair to the shoulders, P0 a short crop).
+ */
+function buildCharacterFace(
+  mats: CharacterAvatarMaterials,
+  index: number
+): CharacterFaceRig {
+  const isP1 = index !== 0;
+  const seed = index * 0.37 + 0.29;
+  const rnd = mulberry32(index * 7919 + 101);
+  const pivot = new THREE.Group();
+  const { skinMat, skinShadowMat, noseMat, lipMat, hairMat } = mats;
+
+  // --- Skull + neck ---
+  const skull = new THREE.Mesh(sculptHeadGeometry(1, false, seed), skinMat);
+  pivot.add(skull);
+  const neck = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.046, 0.058, 0.12, 20),
+    skinShadowMat
+  );
+  neck.position.set(0, -0.145, -0.002);
+  pivot.add(neck);
+
+  // --- Ears ---
+  for (const s of [-1, 1]) {
+    const ear = new THREE.Mesh(new THREE.SphereGeometry(0.0205, 16, 12), skinMat);
+    ear.scale.set(0.42, 1.08, 0.7);
+    ear.position.set(s * 0.102, -0.006, 0.004);
+    ear.rotation.z = -s * 0.15;
+    pivot.add(ear);
+    const innerEar = new THREE.Mesh(
+      new THREE.SphereGeometry(0.010, 12, 10),
+      skinShadowMat
+    );
+    innerEar.scale.set(0.3, 0.9, 0.55);
+    innerEar.position.set(s * 0.1085, -0.004, -0.002);
+    innerEar.rotation.y = -s * 0.3;
+    pivot.add(innerEar);
+  }
+
+  // --- Cheekbones + fear flush ---
+  for (const s of [-1, 1]) {
+    const cheek = new THREE.Mesh(new THREE.SphereGeometry(0.02, 16, 12), skinMat);
+    cheek.scale.set(1.3, 0.8, 0.5);
+    cheek.position.set(s * 0.068, -0.038, -0.07);
+    cheek.rotation.y = -s * 0.5;
+    pivot.add(cheek);
+    const blush = new THREE.Mesh(new THREE.PlaneGeometry(0.036, 0.026), mats.blushMat);
+    blush.position.set(s * 0.06, -0.042, -0.0835);
+    blush.rotation.set(-0.08, -s * 0.55, 0);
+    blush.renderOrder = 2;
+    pivot.add(blush);
+  }
+
+  // --- Nose: bridge, tip, flaring wings, nostrils ---
+  const noseGroup = new THREE.Group();
+  noseGroup.position.set(0, -0.016, -0.098);
+  const bridge = new THREE.Mesh(
+    new THREE.CapsuleGeometry(0.0075, 0.03, 4, 12),
+    noseMat
+  );
+  bridge.rotation.x = 0.42;
+  bridge.position.set(0, 0.01, 0.002);
+  noseGroup.add(bridge);
+  const noseTip = new THREE.Mesh(new THREE.SphereGeometry(0.011, 16, 12), noseMat);
+  noseTip.scale.set(1.08, 0.82, 0.9);
+  noseTip.position.set(0, -0.013, -0.006);
+  noseGroup.add(noseTip);
+  const wings: THREE.Mesh[] = [];
+  for (const s of [-1, 1]) {
+    const wing = new THREE.Mesh(new THREE.SphereGeometry(0.0078, 14, 10), noseMat);
+    wing.scale.set(1.05, 0.62, 0.75);
+    wing.position.set(s * 0.0088, -0.0185, -0.001);
+    wing.userData.baseScale = wing.scale.clone();
+    noseGroup.add(wing);
+    wings.push(wing);
+    const nostril = new THREE.Mesh(
+      new THREE.SphereGeometry(0.0034, 10, 8),
+      mats.nostrilMat
+    );
+    nostril.scale.set(1, 0.55, 1);
+    nostril.rotation.x = 0.5;
+    nostril.position.set(s * 0.0046, -0.0235, -0.004);
+    noseGroup.add(nostril);
+  }
+  const columella = new THREE.Mesh(new THREE.SphereGeometry(0.0045, 10, 8), noseMat);
+  columella.scale.set(0.8, 0.7, 0.8);
+  columella.position.set(0, -0.0205, -0.0035);
+  noseGroup.add(columella);
+  pivot.add(noseGroup);
+
+  // --- Eyes + brows ---
+  const leftEye = buildCharacterEye(mats, -1);
+  const rightEye = buildCharacterEye(mats, 1);
+  pivot.add(leftEye.group, rightEye.group, leftEye.browGroup, rightEye.browGroup);
+
+  // --- Mouth + hinged jaw (gasp) ---
+  const mouthGroup = new THREE.Group();
+  mouthGroup.position.set(0, -0.08, -0.093);
+  const mouthInterior = new THREE.Mesh(
+    new THREE.SphereGeometry(0.0165, 20, 14),
+    mats.mouthInteriorMat
+  );
+  mouthInterior.scale.set(1.12, 0.5, 0.5);
+  mouthInterior.position.set(0, 0.0005, 0.005);
+  mouthGroup.add(mouthInterior);
+  const teethTop = new THREE.Mesh(
+    new THREE.BoxGeometry(0.019, 0.0048, 0.0035),
+    mats.teethMat
+  );
+  teethTop.position.set(0, 0.0048, 0.002);
+  mouthGroup.add(teethTop);
+  const upperLip = new THREE.Mesh(
+    new THREE.TorusGeometry(0.0128, 0.0036, 8, 24, Math.PI * 0.92),
+    lipMat
+  );
+  upperLip.rotation.z = Math.PI * 0.04;
+  upperLip.scale.set(1.15, 0.6, 0.8);
+  upperLip.position.set(0, 0.0015, -0.002);
+  mouthGroup.add(upperLip);
+  for (const s of [-1, 1]) {
+    const cupid = new THREE.Mesh(new THREE.SphereGeometry(0.0032, 10, 8), lipMat);
+    cupid.scale.set(1.1, 0.7, 0.7);
+    cupid.position.set(s * 0.005, 0.0042, -0.0032);
+    mouthGroup.add(cupid);
+  }
+  pivot.add(mouthGroup);
+
+  const jawGroup = new THREE.Group();
+  jawGroup.position.set(0, -0.06, -0.052);
+  const jawFlesh = new THREE.Mesh(new THREE.SphereGeometry(0.03, 18, 14), skinMat);
+  jawFlesh.scale.set(1.25, 0.55, 0.95);
+  jawFlesh.position.set(0, -0.043, 0.004);
+  jawGroup.add(jawFlesh);
+  const lowerLip = new THREE.Mesh(
+    new THREE.TorusGeometry(0.0128, 0.0036, 8, 24, Math.PI * 0.92),
+    lipMat
+  );
+  lowerLip.rotation.z = Math.PI * 1.04;
+  lowerLip.scale.set(1.15, 0.6, 0.8);
+  lowerLip.position.set(0, -0.0205, -0.043);
+  jawGroup.add(lowerLip);
+  const teethBottom = new THREE.Mesh(
+    new THREE.BoxGeometry(0.016, 0.004, 0.003),
+    mats.teethMat
+  );
+  teethBottom.position.set(0, -0.0175, -0.04);
+  jawGroup.add(teethBottom);
+  const tongue = new THREE.Mesh(new THREE.SphereGeometry(0.0105, 16, 12), mats.tongueMat);
+  tongue.scale.set(1.15, 0.5, 0.85);
+  tongue.position.set(0, -0.018, -0.03);
+  tongue.userData.baseScale = tongue.scale.clone();
+  jawGroup.add(tongue);
+  pivot.add(jawGroup);
+
+  // --- Sweat beads (swell at each gasp; one runner slides down the temple) ---
+  const sweatBeads: THREE.Mesh[] = [];
+  const beadDefs: Array<[number, number, number, number]> = [
+    [0.012, 0.082, -0.0885, 0.0028],
+    [-0.028, 0.07, -0.083, 0.0024],
+    [0.02, -0.066, -0.088, 0.0022],
+    [0.006, 0.008, -0.1065, 0.002],
+  ];
+  for (const [bx, by, bz, br] of beadDefs) {
+    const bead = new THREE.Mesh(new THREE.SphereGeometry(br, 10, 8), mats.sweatMat);
+    bead.position.set(bx, by, bz);
+    bead.userData.delay = rnd() * 0.12;
+    bead.userData.baseScale = 1;
+    pivot.add(bead);
+    sweatBeads.push(bead);
+  }
+  const sweatRunner = new THREE.Mesh(
+    new THREE.SphereGeometry(0.0028, 10, 8),
+    mats.sweatMat
+  );
+  sweatRunner.position.set(0.072, 0.045, -0.0755);
+  sweatRunner.userData.baseY = 0.045;
+  sweatRunner.userData.delay = 0.05;
+  pivot.add(sweatRunner);
+  sweatBeads.push(sweatRunner);
+
+  // --- Hair: cap + back mass + sculpted strands ---
+  const hairGroup = new THREE.Group();
+  const hairCap = new THREE.Mesh(sculptHeadGeometry(1.05, true, seed * 7), hairMat);
+  hairCap.position.set(0, 0.004, 0.008);
+  hairGroup.add(hairCap);
+
+  // Back mass sheet (merged with cap): long for P1, nape crop for P0
+  const backMassGeo = new THREE.SphereGeometry(1, 28, 20);
+  {
+    const p = backMassGeo.getAttribute('position');
+    for (let i = 0; i < p.count; i++) {
+      const lx = p.getX(i);
+      const ly = p.getY(i);
+      const taper = ly < -0.25 ? 1 - (-0.25 - ly) * 0.55 : 1;
+      p.setXYZ(i, lx * 0.104 * Math.max(0.45, taper), ly, p.getZ(i) * 0.062);
+    }
+    backMassGeo.computeVertexNormals();
+  }
+  const backMass = new THREE.Mesh(backMassGeo, hairMat);
+  if (isP1) {
+    backMass.scale.set(1, 0.2, 1);
+    backMass.position.set(0, -0.02, 0.085);
+  } else {
+    backMass.scale.set(1, 0.115, 1);
+    backMass.position.set(0, 0.045, 0.082);
+  }
+  hairGroup.add(backMass);
+
+  // Crown sweep strands: hairline → over the crown → back
+  for (let i = 0; i < 16; i++) {
+    const az = (i / 15 - 0.5) * 1.7; // spread across the front hairline
+    const pts: THREE.Vector3[] = [];
+    const steps = 5;
+    for (let k = 0; k <= steps; k++) {
+      const f = k / steps;
+      const dy = 0.62 - f * 0.75;
+      const dz = -Math.cos(az) * (0.72 - f * 1.35) + f * 0.45;
+      const dx = Math.sin(az) * (0.72 - f * 0.4);
+      pts.push(capPoint(dx, dy, dz, 0.004 + Math.sin(f * Math.PI) * 0.006));
+    }
+    hairGroup.add(hairStrand(pts, 0.0019, hairMat));
+  }
+  // Side locks framing the face (long for P1, jaw-length crop for P0)
+  for (const s of [-1, 1]) {
+    const endY = isP1 ? -0.3 : -0.185;
+    const lockPts = [
+      capPoint(s * 0.82, 0.3, -0.45, 0.006),
+      new THREE.Vector3(s * 0.114, -0.01, -0.072),
+      new THREE.Vector3(s * 0.107, -0.12, -0.052),
+      new THREE.Vector3(s * (isP1 ? 0.108 : 0.103), endY, isP1 ? -0.008 : -0.028),
+    ];
+    hairGroup.add(hairStrand(lockPts, 0.0036, hairMat));
+    const lockPts2 = lockPts.map(
+      (p) => new THREE.Vector3(p.x * 1.03, p.y - 0.012, p.z + 0.008)
+    );
+    hairGroup.add(hairStrand(lockPts2, 0.0022, hairMat));
+  }
+  // Back strands hanging down (long waterfall for P1, short nape wisps for P0)
+  const backStrands = isP1 ? 11 : 5;
+  for (let i = 0; i < backStrands; i++) {
+    const fx = (i / (backStrands - 1) - 0.5) * 1.5;
+    const endY = (isP1 ? -0.34 : -0.17) - rnd() * 0.05;
+    const wave = (rnd() - 0.5) * 0.02;
+    const pts = [
+      capPoint(fx * 0.6, 0.42, 0.85, 0.005),
+      new THREE.Vector3(fx * 0.085, 0.02, 0.122),
+      new THREE.Vector3(fx * 0.082 + wave, -0.16, 0.128),
+      new THREE.Vector3(fx * 0.078 - wave, endY, 0.12),
+    ];
+    hairGroup.add(hairStrand(pts, isP1 ? 0.003 : 0.0024, hairMat));
+  }
+  // Damp forehead strands clinging down (sweated-through fear)
+  for (const s of [-1, 1]) {
+    const pts = [
+      capPoint(s * 0.28, 0.58, -0.78, 0.003),
+      new THREE.Vector3(s * 0.026, 0.062, -0.094),
+      new THREE.Vector3(s * 0.034, 0.032, -0.092),
+    ];
+    hairGroup.add(hairStrand(pts, 0.0016, hairMat));
+  }
+  // Flyaways at the crown
+  for (let i = 0; i < 4; i++) {
+    const dx = (rnd() - 0.5) * 0.9;
+    const dz = (rnd() - 0.5) * 0.9;
+    const base = capPoint(dx, 0.85, dz, 0.006);
+    const tip = base.clone();
+    tip.x += (rnd() - 0.5) * 0.03;
+    tip.y += 0.026 + rnd() * 0.014;
+    tip.z += (rnd() - 0.5) * 0.03;
+    hairGroup.add(
+      hairStrand([base, base.clone().lerp(tip, 0.55), tip], 0.0011, hairMat)
+    );
+  }
+  pivot.add(hairGroup);
+
+  return {
+    pivot,
+    leftEye,
+    rightEye,
+    jawGroup,
+    mouthInterior,
+    tongue,
+    nostrilWingL: wings[0],
+    nostrilWingR: wings[1],
+    hairGroup,
+    sweatBeads,
+    sweatRunner,
+    seed,
+    manual: false,
+  };
+}
+
+// ============================================================================
+// TERRIFIED-FACE ANIMATOR — blink, darting gaze, gasp cycle, breath, tremble
+// Pure deterministic function of time (closed-form schedules), so it can be
+// driven manually via `rig.updateFace(t)` or self-driven (see createCharacterAvatar).
+// ============================================================================
+
+interface GaspCycle {
+  env: number; // 0 rest … 1 full gasp
+  phase: number; // 0..1 within the 3.6s cycle
+  flinch: number; // lid squeeze at the gasp peak
+  exhale: number; // 0..1 progress through the exhale window
+}
+
+function gaspCycle(t: number, seed: number): GaspCycle {
+  const G = 3.6;
+  const p = (((t / G + seed * 0.29) % 1) + 1) % 1;
+  let env = 0;
+  if (p < 0.08) env = ss(0, 0.08, p); // sharp inhale
+  else if (p < 0.27) env = 0.97 + 0.03 * Math.sin(t * 31 + seed * 9); // trembling hold
+  else if (p < 0.47) env = 1 - ss(0.27, 0.47, p); // exhale
+  const flinchRaw =
+    p > 0.1 && p < 0.3 ? Math.sin((Math.PI * (p - 0.1)) / 0.2) : 0;
+  return {
+    env: Math.max(0, Math.min(1, env)),
+    phase: p,
+    flinch: Math.pow(Math.max(0, flinchRaw), 1.5),
+    exhale: p > 0.27 && p < 0.47 ? (p - 0.27) / 0.2 : 0,
+  };
+}
+
+/** Closed-form blink schedule: 0 open … 1 fully closed. */
+function blinkClosed(t: number, seed: number, fear: number): number {
+  const period = 2.7;
+  const dur = 0.17 - 0.04 * fear;
+  const t0 = 1.2 + seed * 0.5;
+  let amount = 0;
+  const kCenter = Math.floor((t - t0) / period);
+  for (let k = kCenter - 1; k <= kCenter + 1; k++) {
+    if (k < 0) continue;
+    // Calm characters skip some blinks; scared ones blink at nearly every slot
+    if (hash01(seed * 31.7 + k * 7.3) > 0.5 + 0.48 * fear) continue;
+    const start = t0 + k * period + (hash01(seed * 17.1 + k * 3.9) - 0.5) * 1.1;
+    const p = (t - start) / dur;
+    if (p >= 0 && p <= 1) {
+      amount = Math.max(amount, Math.pow(Math.sin(Math.PI * p), 1.35));
+    }
+    // Occasional nervous double-blink
+    if (hash01(seed * 7.9 + k * 5.1) > 0.68) {
+      const p2 = (t - start - 0.3) / (dur * 0.75);
+      if (p2 >= 0 && p2 <= 1) {
+        amount = Math.max(amount, 0.8 * Math.pow(Math.sin(Math.PI * p2), 1.35));
+      }
+    }
+  }
+  return Math.max(0, Math.min(1, amount));
+}
+
+/** Drives one eye (blink lag gives each eye its own micro-timing). */
+function animateEye(
+  eye: CharacterEyeRig,
+  closed: number,
+  gazeX: number,
+  gazeY: number,
+  fear: number,
+  gaspEnv: number,
+  t: number
+): void {
+  const wide = 1.1 + 0.1 * fear + 0.06 * gaspEnv; // scared sclera exposure
+  eye.eyeballGroup.scale.y = wide * (1 - closed) + 0.08 * closed;
+  eye.upperLidGroup.position.y =
+    eye.upperLidGroup.userData.baseY +
+    (fear * 0.0062 + gaspEnv * 0.002) * (1 - closed) -
+    closed * 0.0175;
+  eye.lowerLid.position.y =
+    eye.lowerLid.userData.baseY + closed * 0.0028 + fear * 0.0012;
+  eye.irisGroup.position.set(
+    gazeX * 0.0042,
+    gazeY * 0.0028,
+    eye.irisGroup.userData.baseZ
+  );
+  eye.pupil.scale.setScalar(1 + 0.22 * fear + 0.28 * gaspEnv);
+  // Brow: raised + inner-end-up, trembling under fear
+  const browRaise =
+    fear * 0.0085 +
+    gaspEnv * 0.0045 +
+    0.0012 * Math.sin(t * 16 + eye.side * 2.1) * (0.3 + fear);
+  eye.browGroup.position.y = eye.browGroup.userData.baseY + browRaise;
+  eye.browGroup.rotation.z =
+    -eye.side * (0.3 + 0.16 * fear + 0.14 * gaspEnv + closed * 0.05);
+}
+
+/**
+ * Poses the whole terrified face + gasping chest at time `timeSec`.
+ * Exported so any controller/test can drive it deterministically; the
+ * avatar also self-drives via `onBeforeRender` when `face.manual` is false.
+ */
+export function animateCharacterAvatarFace(
+  rig: CharacterAvatarRig,
+  timeSec: number,
+  fear01?: number
+): void {
+  const { face, breath, materials: mats } = rig;
+  const t = timeSec;
+  const seed = face.seed;
+  const fear =
+    fear01 !== undefined
+      ? Math.max(0, Math.min(1, fear01))
+      : Math.max(0, Math.min(1, 0.74 + 0.26 * Math.sin(t * 0.21 + seed * 1.7)));
+  const gasp = gaspCycle(t, seed);
+  const pant =
+    (1 - gasp.env) * (0.5 + 0.5 * Math.sin(t * Math.PI * 2 * 1.45 + seed));
+  const jawOpen = Math.max(
+    0,
+    Math.min(1, 0.17 + 0.83 * gasp.env + 0.1 * pant * (1 - gasp.env))
+  );
+  const breath01 = Math.max(0, Math.min(1, gasp.env * 0.85 + pant * 0.45));
+
+  // Scared gaze saccades (fast darts, locked forward at gasp peak)
+  const seg = 1.35;
+  const gi = Math.floor(t / seg);
+  const gp = (t - gi * seg) / seg;
+  const saccade = ss(0, 0.09, gp);
+  const fromX = hash01(seed * 3.1 + (gi - 1) * 17.3) * 2 - 1;
+  const fromY = hash01(seed * 5.3 + (gi - 1) * 11.7) * 0.9 - 0.35;
+  const toX = hash01(seed * 3.1 + gi * 17.3) * 2 - 1;
+  const toY = hash01(seed * 5.3 + gi * 11.7) * 0.9 - 0.35;
+  const gazeLock = 1 - 0.7 * gasp.env;
+  const gazeX = (fromX + (toX - fromX) * saccade) * gazeLock;
+  const gazeY = (fromY + (toY - fromY) * saccade) * gazeLock;
+
+  for (const eye of [face.leftEye, face.rightEye]) {
+    const lag = eye.side > 0 ? 0.018 : 0;
+    const closed = Math.max(
+      0,
+      Math.min(
+        1,
+        blinkClosed(t - lag, seed + eye.side * 0.37, fear) + gasp.flinch * 0.55
+      )
+    );
+    animateEye(eye, closed, gazeX, gazeY, fear, gasp.env, t);
+  }
+
+  // Jaw + mouth interior + tongue
+  face.jawGroup.rotation.x = -(0.05 + 0.4 * jawOpen);
+  face.mouthInterior.scale.set(
+    1.12 * (1 + 0.1 * gasp.env),
+    0.22 + 0.55 * jawOpen,
+    0.5
+  );
+  const tongueBase: THREE.Vector3 = face.tongue.userData.baseScale;
+  face.tongue.scale.set(
+    tongueBase.x,
+    tongueBase.y * (1 + 0.18 * jawOpen),
+    tongueBase.z
+  );
+
+  // Nostrils flare on the inhale
+  for (const wing of [face.nostrilWingL, face.nostrilWingR]) {
+    const b: THREE.Vector3 = wing.userData.baseScale;
+    const k = 1 + 0.28 * gasp.env + 0.1 * pant;
+    wing.scale.set(b.x * k, b.y * (2 - k) * 0.5 + b.y * 0.5, b.z * k);
+  }
+
+  // Head micro-recoil + fear tremble (inner pivot only)
+  face.pivot.rotation.x =
+    0.045 * gasp.env +
+    0.012 * Math.sin(t * 2.2 + seed) +
+    0.0035 * Math.sin(t * 12.7) * (0.4 + fear);
+  face.pivot.rotation.y =
+    0.02 * Math.sin(t * 0.83 + seed * 2) * (0.3 + fear) * (1 - 0.6 * gasp.env) +
+    0.003 * Math.sin(t * 9.3) * fear;
+  face.pivot.rotation.z =
+    0.004 * Math.sin(t * 11.1 + seed) * (0.4 + fear) +
+    0.03 * gasp.env * Math.sin(t * 1.9);
+
+  // Hair lag bounce against the recoil
+  face.hairGroup.rotation.x = -0.04 * gasp.env + 0.004 * Math.sin(t * 2.9 + seed);
+  face.hairGroup.rotation.z = 0.005 * Math.sin(t * 1.6 + seed * 3);
+  face.hairGroup.position.z = 0.003 * gasp.env;
+
+  // Sweat: beads swell through the gasp; the temple runner slides on exhale
+  for (const bead of face.sweatBeads) {
+    const delay: number = bead.userData.delay ?? 0;
+    const k = 0.35 + 0.85 * ss(delay, delay + 0.12, gasp.phase);
+    bead.scale.setScalar(k);
+  }
+  face.sweatRunner.position.y =
+    face.sweatRunner.userData.baseY - gasp.exhale * 0.028;
+
+  // Fear flush deepens with the gasp
+  mats.blushMat.opacity = 0.16 + 0.14 * fear + 0.12 * gasp.env;
+
+  // Chest breath + startled shoulder hunch, synced to the gasp
+  const chestBase: THREE.Vector3 = breath.chestPlate.userData.baseScale;
+  breath.chestPlate.scale.set(
+    chestBase.x * (1 + 0.04 * breath01),
+    chestBase.y * (1 + 0.02 * breath01),
+    chestBase.z * (1 + 0.1 * breath01)
+  );
+  for (const pec of [breath.pecL, breath.pecR]) {
+    const b: THREE.Vector3 = pec.userData.baseScale;
+    pec.scale.set(b.x * (1 + 0.03 * breath01), b.y, b.z * (1 + 0.08 * breath01));
+  }
+  breath.collarRing.position.y =
+    breath.collarRing.userData.baseY + breath01 * 0.006;
+  const hunch = gasp.env * 0.01 - breath01 * 0.003;
+  breath.shoulderL.position.y = breath.shoulderL.userData.baseY + hunch;
+  breath.shoulderR.position.y = breath.shoulderR.userData.baseY + hunch;
+  mats.visorGlowMat.emissiveIntensity =
+    1.05 + 1.5 * gasp.env + 0.25 * Math.sin(t * 5.3) * fear;
 }
 
 /**
  * Builds the complete semi-body character model for Player (index 0) or
- * Partner (index 1): lofted tactical bust, seamless helmet with glowing
- * visor, chest plate + telemetry core, dorsal spine, sculpted 6DoF hands,
- * the character's own bio-watch, and the downed SOS ring.
+ * Partner (index 1): lofted tactical bust, sculpted human head with hair,
+ * blinking terrified eyes and gasping jaw, chest plate + telemetry core,
+ * dorsal spine, sculpted 6DoF hands, the character's own bio-watch, and
+ * the downed SOS ring.
  * Groups are returned unparented — the controller adds them to `bodyGroup`.
  */
 export function createCharacterAvatar(
@@ -961,7 +2102,7 @@ export function createCharacterAvatar(
   watchTexture: THREE.Texture
 ): CharacterAvatarRig {
   const mats = createCharacterAvatarMaterials(index);
-  const { suitMat, plateMat, darkTrimMat, visorGlassMat, visorGlowMat } = mats;
+  const { suitMat, plateMat, darkTrimMat, visorGlowMat } = mats;
 
   const torsoGroup = new THREE.Group();
   const headGroup = new THREE.Group();
@@ -985,88 +2126,240 @@ export function createCharacterAvatar(
   const torsoShell = new THREE.Mesh(torsoLoft, suitMat);
   torsoGroup.add(torsoShell);
 
-  // Subtle contoured chest armor collar & luminous telemetry core
+  // Contoured chest armor + luminous telemetry core (breath-animated)
   const chestPlate = new THREE.Mesh(
     new THREE.CapsuleGeometry(0.115, 0.14, 8, 16),
     plateMat
   );
   chestPlate.rotation.z = Math.PI / 2;
   chestPlate.scale.set(1.0, 0.96, 0.55);
+  chestPlate.userData.baseScale = chestPlate.scale.clone();
   chestPlate.position.set(0, 1.24, -0.095);
   torsoGroup.add(chestPlate);
+
+  // Sculpted pec plates over the chest armor
+  const pecGeo = new THREE.SphereGeometry(0.075, 20, 14);
+  const pecL = new THREE.Mesh(pecGeo, plateMat);
+  pecL.scale.set(1.1, 0.75, 0.5);
+  pecL.userData.baseScale = pecL.scale.clone();
+  pecL.position.set(-0.07, 1.27, -0.125);
+  pecL.rotation.set(-0.12, 0.28, 0.05);
+  const pecR = new THREE.Mesh(pecGeo, plateMat);
+  pecR.scale.set(1.1, 0.75, 0.5);
+  pecR.userData.baseScale = pecR.scale.clone();
+  pecR.position.set(0.07, 1.27, -0.125);
+  pecR.rotation.set(-0.12, -0.28, -0.05);
+  torsoGroup.add(pecL, pecR);
 
   const sternumCore = new THREE.Mesh(
     new THREE.CylinderGeometry(0.028, 0.028, 0.022, 16),
     visorGlowMat
   );
   sternumCore.rotation.x = Math.PI / 2;
-  sternumCore.position.set(0, 1.24, -0.155);
+  sternumCore.position.set(0, 1.24, -0.165);
   torsoGroup.add(sternumCore);
+  const sternumRing = new THREE.Mesh(
+    new THREE.TorusGeometry(0.036, 0.005, 8, 24),
+    plateMat
+  );
+  sternumRing.position.set(0, 1.24, -0.162);
+  torsoGroup.add(sternumRing);
+
+  // Center zipper with teeth + glowing pull, following the chest contour
+  const zipper = new THREE.Group();
+  zipper.position.set(0, 1.17, -0.148);
+  zipper.rotation.x = -0.15;
+  const zipTape = new THREE.Mesh(
+    new THREE.BoxGeometry(0.014, 0.34, 0.008),
+    darkTrimMat
+  );
+  zipper.add(zipTape);
+  for (let i = 0; i < 9; i++) {
+    const tooth = new THREE.Mesh(
+      new THREE.BoxGeometry(0.005, 0.012, 0.004),
+      plateMat
+    );
+    tooth.position.set(i % 2 === 0 ? -0.0032 : 0.0032, -0.14 + i * 0.035, -0.005);
+    zipper.add(tooth);
+  }
+  const zipPull = new THREE.Mesh(
+    new THREE.TorusGeometry(0.008, 0.0022, 6, 14),
+    visorGlowMat
+  );
+  zipPull.position.set(0, 0.15, -0.008);
+  zipper.add(zipPull);
+  torsoGroup.add(zipper);
+
+  // Glowing chest piping ring + padded collar segments over the glow ring
+  const piping = new THREE.Mesh(
+    new THREE.TorusGeometry(1, 0.022, 8, 44),
+    visorGlowMat
+  );
+  piping.rotation.x = Math.PI / 2;
+  piping.scale.set(0.208, 0.14, 0.3);
+  piping.position.set(0, 1.335, -0.01);
+  torsoGroup.add(piping);
 
   const collarRing = new THREE.Mesh(
-    new THREE.TorusGeometry(0.088, 0.014, 10, 26),
+    new THREE.TorusGeometry(0.088, 0.009, 10, 26),
     visorGlowMat
   );
   collarRing.rotation.x = Math.PI / 2 + 0.14;
   collarRing.position.set(0, 1.41, -0.006);
+  collarRing.userData.baseY = 1.41;
   torsoGroup.add(collarRing);
+  for (let i = 0; i < 5; i++) {
+    const phi = (-64 + i * 32) * (Math.PI / 180);
+    const pad = new THREE.Mesh(
+      new THREE.BoxGeometry(0.034, 0.03, 0.016),
+      darkTrimMat
+    );
+    pad.position.set(Math.sin(phi) * 0.082, 1.425, -Math.cos(phi) * 0.082 - 0.004);
+    pad.rotation.set(0.14, phi, 0);
+    torsoGroup.add(pad);
+  }
 
+  // Neck column + trapezius slopes into the shoulders
+  const neckColumn = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.068, 0.082, 0.09, 20),
+    suitMat
+  );
+  neckColumn.position.set(0, 1.47, -0.002);
+  torsoGroup.add(neckColumn);
+  for (const s of [-1, 1]) {
+    const trap = new THREE.Mesh(
+      new THREE.CapsuleGeometry(0.034, 0.1, 6, 12),
+      suitMat
+    );
+    trap.scale.set(1, 1, 0.8);
+    trap.position.set(s * 0.1, 1.43, 0.01);
+    trap.rotation.z = -s * 1.05;
+    torsoGroup.add(trap);
+  }
+
+  // Deltoids + plate caps + accent rank lights (hunch with the gasp)
+  const shoulderGroups: THREE.Mesh[] = [];
+  for (const s of [-1, 1]) {
+    const deltoid = new THREE.Mesh(
+      new THREE.SphereGeometry(0.078, 20, 14),
+      suitMat
+    );
+    deltoid.scale.set(1.05, 0.8, 0.95);
+    deltoid.position.set(s * 0.208, 1.345, -0.005);
+    deltoid.userData.baseY = 1.345;
+    torsoGroup.add(deltoid);
+    shoulderGroups.push(deltoid);
+    const cap = new THREE.Mesh(new THREE.SphereGeometry(0.082, 20, 14), plateMat);
+    cap.scale.set(1.08, 0.5, 0.98);
+    cap.position.set(s * 0.212, 1.378, -0.005);
+    cap.userData.baseY = 1.378;
+    torsoGroup.add(cap);
+    shoulderGroups.push(cap);
+    const rankLight = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.016, 0.016, 0.006, 16),
+      visorGlowMat
+    );
+    rankLight.rotation.z = Math.PI / 2;
+    rankLight.position.set(s * 0.288, 1.36, -0.005);
+    torsoGroup.add(rankLight);
+  }
+
+  // Utility belt with pouches + buckle, conforming to the waist ellipse
+  const belt = new THREE.Mesh(new THREE.TorusGeometry(1, 0.09, 10, 36), darkTrimMat);
+  belt.rotation.x = Math.PI / 2;
+  belt.scale.set(0.168, 0.118, 0.14);
+  belt.position.set(0, 0.99, -0.002);
+  torsoGroup.add(belt);
+  for (const s of [-1, 0, 1]) {
+    const pouch = new THREE.Mesh(
+      new THREE.BoxGeometry(s === 0 ? 0.055 : 0.05, 0.07, 0.028),
+      s === 0 ? plateMat : darkTrimMat
+    );
+    pouch.position.set(s * 0.09, 0.985, s === 0 ? -0.122 : -0.112);
+    pouch.rotation.y = -s * 0.45;
+    torsoGroup.add(pouch);
+  }
+  const beltLight = new THREE.Mesh(
+    new THREE.BoxGeometry(0.02, 0.008, 0.004),
+    visorGlowMat
+  );
+  beltLight.position.set(0, 1.005, -0.138);
+  torsoGroup.add(beltLight);
+
+  // Identity badge with accent bar (left chest)
+  const badge = new THREE.Group();
+  badge.position.set(-0.105, 1.315, -0.138);
+  badge.rotation.set(-0.1, 0.45, 0);
+  const badgePlate = new THREE.Mesh(
+    new THREE.BoxGeometry(0.05, 0.032, 0.006),
+    darkTrimMat
+  );
+  badge.add(badgePlate);
+  const badgeBar = new THREE.Mesh(
+    new THREE.BoxGeometry(0.034, 0.007, 0.003),
+    visorGlowMat
+  );
+  badgeBar.position.set(0, 0.006, -0.004);
+  badge.add(badgeBar);
+  const badgeDot = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.004, 0.004, 0.003, 10),
+    visorGlowMat
+  );
+  badgeDot.rotation.x = Math.PI / 2;
+  badgeDot.position.set(-0.016, -0.008, -0.004);
+  badge.add(badgeDot);
+  torsoGroup.add(badge);
+
+  // Dorsal spine + life-support backpack with canisters
   const dorsalSpine = new THREE.Mesh(
     new THREE.CapsuleGeometry(0.045, 0.22, 6, 12),
     plateMat
   );
   dorsalSpine.scale.set(1.2, 1.0, 0.55);
   dorsalSpine.position.set(0, 1.18, 0.135);
-  const dorsalStrip = new THREE.Mesh(
-    new THREE.BoxGeometry(0.018, 0.18, 0.016),
-    visorGlowMat
-  );
-  dorsalStrip.position.set(0, 1.18, 0.16);
-  torsoGroup.add(dorsalSpine, dorsalStrip);
+  torsoGroup.add(dorsalSpine);
 
-  // 2) Elegant Seamless Head / Helmet Silhouette (clean front visor, outward normals, full up/down pitch)
-  const headLoft = createLoftedSurface(
-    [
-      { z: 0.165, cx: 0, cy: 0.008, rx: 0.004, ry: 0.004 },
-      { z: 0.148, cx: 0, cy: 0.008, rx: 0.082, ry: 0.092 },
-      { z: 0.105, cx: 0, cy: 0.012, rx: 0.114, ry: 0.13, archY: 0.01 },
-      { z: 0.035, cx: 0, cy: 0.01, rx: 0.118, ry: 0.136, archY: 0.012 },
-      { z: -0.035, cx: 0, cy: 0.006, rx: 0.108, ry: 0.125, archY: 0.01 },
-      { z: -0.095, cx: 0, cy: 0.014, rx: 0.082, ry: 0.096 },
-      { z: -0.138, cx: 0, cy: 0.012, rx: 0.056, ry: 0.062 },
-      { z: -0.15, cx: 0, cy: 0.006, rx: 0.004, ry: 0.004 },
-    ],
-    28
+  const backpack = new THREE.Group();
+  backpack.position.set(0, 1.21, 0.175);
+  const packBody = new THREE.Mesh(
+    new THREE.BoxGeometry(0.17, 0.26, 0.075),
+    plateMat
   );
-  headLoft.rotateX(-Math.PI / 2);
-  const cranium = new THREE.Mesh(headLoft, plateMat);
-  headGroup.add(cranium);
-
-  // Clean sleek wrap-around panoramic visor on the -Z face + subtle glowing eye band
-  const visorGlass = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.119, 0.11, 0.072, 24, 1, false, -0.92, 1.84),
-    visorGlassMat
-  );
-  visorGlass.rotation.y = Math.PI;
-  visorGlass.position.set(0, 0.015, -0.025);
-  headGroup.add(visorGlass);
-
-  const visorRim = new THREE.Mesh(
-    new THREE.TorusGeometry(0.114, 0.008, 8, 24, Math.PI * 0.96),
+  backpack.add(packBody);
+  const packLid = new THREE.Mesh(
+    new THREE.BoxGeometry(0.18, 0.05, 0.085),
     darkTrimMat
   );
-  visorRim.rotation.x = Math.PI / 2;
-  visorRim.rotation.z = Math.PI * 0.02;
-  visorRim.position.set(0, 0.052, -0.025);
-  headGroup.add(visorRim);
-
-  const eyeGlowStrip = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.121, 0.119, 0.014, 22, 1, false, -0.72, 1.44),
+  packLid.position.y = 0.145;
+  backpack.add(packLid);
+  for (const s of [-1, 1]) {
+    const canister = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.026, 0.026, 0.19, 14),
+      plateMat
+    );
+    canister.position.set(s * 0.05, 0.01, 0.052);
+    backpack.add(canister);
+    const canCap = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.028, 0.028, 0.025, 14),
+      darkTrimMat
+    );
+    canCap.position.set(s * 0.05, 0.115, 0.052);
+    backpack.add(canCap);
+  }
+  const packStrip = new THREE.Mesh(
+    new THREE.BoxGeometry(0.1, 0.014, 0.006),
     visorGlowMat
   );
-  eyeGlowStrip.rotation.y = Math.PI;
-  eyeGlowStrip.position.set(0, 0.018, -0.026);
-  headGroup.add(eyeGlowStrip);
+  packStrip.position.set(0, -0.09, 0.04);
+  backpack.add(packStrip);
+  torsoGroup.add(backpack);
+
+  // 2) Realistic human head — sculpted skin skull, hair, wide terrified
+  // eyes that blink, and a hinged jaw that gasps. Everything lives in the
+  // face pivot so the animator's recoil/tremble never fights the
+  // controller's pitch writes on `headGroup` itself.
+  const face = buildCharacterFace(mats, index);
+  headGroup.add(face.pivot);
 
   // 3) Same realistic sculpted 3D Hands + Left-Wrist Bio-Watch for 6DoF partner!
   const leftHand = createRealisticHandRig(true);
@@ -1092,7 +2385,7 @@ export function createCharacterAvatar(
   sosRing.position.y = 0.06;
   sosRing.visible = false;
 
-  return {
+  const rig: CharacterAvatarRig = {
     torsoGroup,
     headGroup,
     leftHand,
@@ -1100,7 +2393,37 @@ export function createCharacterAvatar(
     avatarWatchGroup,
     sosRing,
     materials: mats,
+    face,
+    breath: {
+      chestPlate,
+      pecL,
+      pecR,
+      collarRing,
+      shoulderL: shoulderGroups[0],
+      shoulderR: shoulderGroups[2],
+    },
+    updateFace: (timeSec: number, fear01?: number) =>
+      animateCharacterAvatarFace(rig, timeSec, fear01),
   };
+
+  // Self-driving terrified face: the controller only poses head/torso
+  // groups, so blink/gasp/breath animate from the skull's own render hook.
+  // Pure function of clock time — cheap, and safe under multi-eye renders.
+  // Set `rig.face.manual = true` to pose the face externally instead.
+  const skullMesh = face.pivot.children[0];
+  if (skullMesh instanceof THREE.Mesh) {
+    skullMesh.onBeforeRender = () => {
+      if (!face.manual) {
+        animateCharacterAvatarFace(rig, performance.now() / 1000);
+      }
+    };
+  }
+
+  // Settle into the breathing scared baseline before first render
+  // (phase ~0.75 of the gasp cycle: parted lips, shallow panting).
+  animateCharacterAvatarFace(rig, 2.4, 0.85);
+
+  return rig;
 }
 
 // ============================================================================
