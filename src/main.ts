@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { SoundEngine } from './audio/soundEngine';
 import { AiPartnerController } from './game/aiPartner';
 import {
@@ -124,6 +125,8 @@ class LabEscapeGame {
   private boardedBoat = false;
   private boatSailTimer = 0;
   private doorCloseProgress = 0;
+  /** Per-cabin ground rings (white → green in enter range, hidden inside) */
+  private cabinRings = new Map<string, THREE.Mesh>();
 
   private toastTimer = 0;
   private cameraShake = 0;
@@ -174,11 +177,23 @@ class LabEscapeGame {
       stencil: false,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.xr.enabled = true;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = this.getBrightnessConfig().exposure;
+
+    // Image-based lighting: a PMREM room environment gives every PBR surface
+    // (brushed steel, glass, boat gelcoat) believable reflections at a low
+    // intensity that lifts metals without washing out the moody themes.
+    try {
+      const pmrem = new THREE.PMREMGenerator(this.renderer);
+      this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+      this.scene.environmentIntensity = 0.22;
+      pmrem.dispose();
+    } catch {
+      // Environment reflections are a quality bonus, never a hard dependency
+    }
 
     this.scene.background = new THREE.Color(this.theme.backgroundColor);
     this.scene.fog = new THREE.FogExp2(
@@ -208,6 +223,8 @@ class LabEscapeGame {
     this.bindHudAndSpatialEvents();
     this.checkInviteUrl();
     this.detectMobileAndVr();
+    // Mobile default: smooth stick turning (desktop keeps snap default)
+    if (this.mobileUi) this.setTurnMode('smooth');
 
     // Build atmospheric Cryo Lab behind the unified 3D Spatial Lobby
     this.buildSceneEntities(1);
@@ -359,6 +376,7 @@ class LabEscapeGame {
         ) {
           this.mobileUi = true;
           this.input.allowPointerLock = false;
+          this.setTurnMode('smooth');
           this.syncMobileVisibility();
         }
       },
@@ -606,7 +624,7 @@ class LabEscapeGame {
    */
   private applyPixelRatio(): void {
     const dpr = window.devicePixelRatio || 1;
-    const cap = this.inXr ? 1.0 : this.mobileUi ? 2.5 : 1.5;
+    const cap = this.inXr ? 1.0 : this.mobileUi ? 2.5 : 2;
     this.renderer.setPixelRatio(Math.min(dpr, cap));
   }
 
@@ -752,6 +770,11 @@ class LabEscapeGame {
         this.peerStatus = 'Connected! Waiting for Host to launch match...';
         return;
       }
+      // Host with no client connected yet: the game must NOT start solo
+      if (!this.peerRoom.connected) {
+        this.peerStatus = 'Waiting for Player 2 to connect before starting...';
+        return;
+      }
     }
 
     this.currentLevel = 1;
@@ -764,6 +787,16 @@ class LabEscapeGame {
   }
 
   private launchAuthoritativeLevel(level: number): void {
+    // Online co-op can only be launched by a connected host — a guest (or a
+    // host whose client never connected / disconnected) must never start
+    // the game on their own.
+    if (this.mode === 'coop-peer') {
+      if (this.peerRoom.role !== 'host') return;
+      if (!this.peerRoom.connected) {
+        this.peerStatus = 'Waiting for Player 2 to connect before starting...';
+        return;
+      }
+    }
     const seed = ((Date.now() ^ (level * 0x9e3779b1)) >>> 0) || 1;
     if (this.mode === 'coop-peer' && this.peerRoom.role === 'host') {
       this.peerRoom.send({
@@ -1569,6 +1602,8 @@ class LabEscapeGame {
         door.position.y = 1.48 + openAmt * 1.4;
         door.rotation.y = openAmt * 0.9;
       }
+      // Players can move/look from the very first frame — no frozen wake-up
+      this.updateWakingMovement(dt, vrSnap);
       for (const p of this.players) {
         p.updateVisuals(dt, this.layout, this.inXr, false);
       }
@@ -1622,6 +1657,7 @@ class LabEscapeGame {
       this.monster?.state ?? 'PATROL',
       nowMs
     );
+    this.updateCabinRings();
     this.renderFrame();
     this.input.endFrame();
   };
@@ -1747,6 +1783,66 @@ class LabEscapeGame {
     };
   }
 
+  /**
+   * Movement + look during the awakening phase, so players are never frozen
+   * at spawn: local players poll input immediately (the monster/timer still
+   * wait for 'playing'). Guests only move locally — host stays authoritative
+   * for interactions, so guest-interact is not sent during waking.
+   */
+  private updateWakingMovement(
+    dt: number,
+    vrSnap: ReturnType<VrHandsController['poll']> | null
+  ): void {
+    const xrIn = this.pollXrInput(vrSnap);
+    const mergeXr = (input: ReturnType<InputManager['pollPlayer1']>) => {
+      if (!xrIn) return input;
+      input.moveForward = xrIn.moveForward ?? input.moveForward;
+      input.moveRight = xrIn.moveRight ?? input.moveRight;
+      input.lookDeltaYaw = xrIn.lookDeltaYaw ?? input.lookDeltaYaw;
+      input.lookDeltaPitch = xrIn.lookDeltaPitch ?? input.lookDeltaPitch;
+      return input;
+    };
+
+    if (this.mode === 'coop-peer' && this.peerRoom.role === 'guest') {
+      const p2 = this.players[1];
+      if (!p2 || !p2.alive || p2.downed) return;
+      const input = mergeXr(this.input.pollPlayer1(dt, false));
+      if (input.interactJustPressed && this.storyCinematic.isActive) {
+        this.storyCinematic.skip();
+      }
+      if (input.watchJustPressed) p2.watchRaised = !p2.watchRaised;
+      p2.yaw += input.lookDeltaYaw;
+      p2.pitch = Math.max(-1.2, Math.min(1.2, p2.pitch + input.lookDeltaPitch));
+      if (p2.hidingSpotId === null) {
+        p2.move(
+          input.moveForward,
+          input.moveRight,
+          CONSTANT_DIFFICULTY.playerWalkSpeed,
+          dt,
+          this.layout,
+          this.inXr
+        );
+      }
+      return;
+    }
+
+    const isSplit = this.mode === 'coop-split' && !this.inXr;
+    const p1 = this.players[0];
+    if (p1) {
+      const in1 = mergeXr(this.input.pollPlayer1(dt, isSplit));
+      if (xrIn) {
+        in1.interactJustPressed = xrIn.interactJustPressed ?? in1.interactJustPressed;
+        in1.interactHeld = xrIn.interactHeld ?? in1.interactHeld;
+        in1.reviveHeld = xrIn.reviveHeld ?? in1.reviveHeld;
+      }
+      this.applyPlayerInput(p1, in1, dt);
+    }
+    if (isSplit && this.players[1]) {
+      const in2 = this.input.pollPlayer2(dt);
+      this.applyPlayerInput(this.players[1], in2, dt);
+    }
+  }
+
   private updateEscapeMotion(dt: number, nowMs: number): void {
     if (this.pendingEscapeReveal) return;
     if (!this.boardedBoat) {
@@ -1778,32 +1874,29 @@ class LabEscapeGame {
         p.baseY += (targetY - p.baseY) * Math.min(1, dt * 16);
       }
 
-      // Check boat entry right at cockpit center
-      const localP = this.players[this.localPlayerIndex];
-      if (localP) {
-        const dBoat = dist2D(
-          localP.x,
-          localP.z,
-          this.harbor.boatWorldPos.x,
-          this.harbor.boatWorldPos.z
+      // Boat departs ONLY once EVERY living player has actually entered the
+      // cockpit radius — one player aboard is never enough (dead players are
+      // excluded so a survivor can still escape alone). In online co-op the
+      // host detects this and broadcasts boardedBoat to the guest, which
+      // stops both levels' timers together.
+      const isHostAuthority =
+        this.mode !== 'coop-peer' || this.peerRoom.role === 'host';
+      const everyoneAboard =
+        this.players.length > 0 &&
+        this.players.every(
+          (p) =>
+            !p.alive ||
+            dist2D(
+              p.x,
+              p.z,
+              this.harbor.boatWorldPos.x,
+              this.harbor.boatWorldPos.z
+            ) < 2.35
         );
-        const partnerOk =
-          this.players.length < 2 ||
-          this.mode === 'coop-ai' ||
-          !this.players[1].alive ||
-          this.players[1].downed ||
-          dist2D(
-            this.players[1].x,
-            this.players[1].z,
-            this.harbor.boatWorldPos.x,
-            this.harbor.boatWorldPos.z
-          ) < 4.5;
-
-        if (dBoat < 2.35 && partnerOk) {
-          this.boardedBoat = true;
-          this.world.closeExitDoorway();
-          this.broadcastToast('SEALING STAIR HATCH — SETTING SAIL!', 3.2);
-        }
+      if (everyoneAboard && isHostAuthority) {
+        this.boardedBoat = true;
+        this.world.closeExitDoorway();
+        this.broadcastToast('SEALING STAIR HATCH — SETTING SAIL!', 3.2);
       }
     } else {
       // Close blast doors & hatch flush with the flat top of the submersed bunker
@@ -1819,9 +1912,11 @@ class LabEscapeGame {
         p.baseY = seatPos.y;
       }
 
+      // End the level (and both timers) soon after boarding/sailing off —
+      // the guest ends via the host's level-complete broadcast.
       this.boatSailTimer += dt;
       if (
-        this.boatSailTimer >= 3.1 &&
+        this.boatSailTimer >= 2.2 &&
         !(this.mode === 'coop-peer' && this.peerRoom.role === 'guest')
       ) {
         this.completeLevel();
@@ -2495,6 +2590,64 @@ class LabEscapeGame {
     return null;
   }
 
+  /**
+   * Radial ground ring around every safe cabin (no z-fighting: raised flat
+   * ring with depth-write off, rendered after the floor). White normally,
+   * green while a local player is inside the click-to-enter radius, and
+   * hidden entirely while a local player is inside that cabin so the view
+   * out stays clear.
+   */
+  private updateCabinRings(): void {
+    if (!this.layout || !this.world || this.players.length === 0) return;
+    const RING_R = 2.8;
+    const localPlayers =
+      this.mode === 'coop-split'
+        ? this.players
+        : [this.players[this.localPlayerIndex]].filter(Boolean);
+    const reachFor = () => (this.inXr ? 2.75 : this.mobileUi ? 3.25 : 2.25);
+    const inGameplay =
+      this.phase === 'playing' || this.phase === 'waking';
+
+    for (const h of this.layout.hidingSpots) {
+      let ring = this.cabinRings.get(h.id);
+      if (!ring) {
+        const mat = new THREE.MeshBasicMaterial({
+          color: 0xffffff,
+          transparent: true,
+          opacity: 0.9,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        });
+        ring = new THREE.Mesh(
+          new THREE.RingGeometry(RING_R - 0.11, RING_R, 56),
+          mat
+        );
+        ring.rotation.x = -Math.PI / 2;
+        ring.renderOrder = 3;
+        this.cabinRings.set(h.id, ring);
+      }
+      // Scene rebuilds (new level/theme) clear the scene — re-attach if lost
+      if (ring.parent !== this.scene) this.scene.add(ring);
+      ring.position.set(h.x, 0.03, h.z);
+
+      const insideThisCabin = localPlayers.some(
+        (p) => p.hidingSpotId === h.id
+      );
+      const inEnterRange = localPlayers.some(
+        (p) =>
+          p.alive &&
+          !p.downed &&
+          p.hidingSpotId === null &&
+          hasCabinSpace(h, p.index) &&
+          dist2D(p.x, p.z, h.x, h.z) < reachFor()
+      );
+      ring.visible = inGameplay && !insideThisCabin;
+      (ring.material as THREE.MeshBasicMaterial).color.setHex(
+        inEnterRange ? 0x2ed573 : 0xffffff
+      );
+    }
+  }
+
   private handlePlayerContextInteract(p: PlayerAvatar): void {
     if (!p.alive || p.downed) return;
     if (p.hidingSpotId !== null) {
@@ -2795,6 +2948,7 @@ class LabEscapeGame {
           : 'ALIVE';
 
       let prompt = '';
+      let promptColor = '';
       let showReviveTouch = false;
       const mate = this.players.find((o) => o.index !== p.index);
       const actKey = this.inXr ? 'TRIGGER' : hudPrefix === 'p1' ? 'E' : 'ENTER';
@@ -2802,9 +2956,19 @@ class LabEscapeGame {
       const reach = this.inXr ? 2.75 : 2.25;
 
       if (this.phase === 'escaping') {
-        prompt = this.boardedBoat
-          ? 'STAIR HATCH SEALED — DEPARTING TO OPEN SEA...'
-          : 'CLIMB STAIRS TO TOP DECK & BOARD THE BOAT';
+        if (this.boardedBoat) {
+          prompt = 'STAIR HATCH SEALED — DEPARTING TO OPEN SEA...';
+        } else {
+          const bp = this.harbor?.boatWorldPos;
+          const aboardNow = (pl: PlayerAvatar) =>
+            !pl.alive ||
+            (bp !== undefined && dist2D(pl.x, pl.z, bp.x, bp.z) < 2.35);
+          const waitingForPartner =
+            aboardNow(p) && !this.players.every(aboardNow);
+          prompt = waitingForPartner
+            ? 'ON THE BOAT — WAITING FOR PARTNER TO BOARD...'
+            : 'CLIMB STAIRS TO TOP DECK & BOARD THE BOAT';
+        }
       } else if (p.hidingSpotId !== null) {
         if (this.inXr) prompt = '[TRIGGER] EXIT LOCKER';
       } else if (!p.downed) {
@@ -2831,7 +2995,17 @@ class LabEscapeGame {
               (h) => hasCabinSpace(h, p.index) && dist2D(p.x, p.z, h.x, h.z) < reach
             );
             if (nearHide) {
-              prompt = `[${actKey}] HIDE IN 2P CABIN`;
+              prompt = `[${actKey}] CLICK TO ENTER`;
+              promptColor = '#2ed573';
+            } else if (
+              this.layout.hidingSpots.some(
+                (h) =>
+                  hasCabinSpace(h, p.index) &&
+                  dist2D(p.x, p.z, h.x, h.z) < reach * 2.6
+              )
+            ) {
+              prompt = 'SAFE CABIN — NO PRESSURE SIGNAL FOUND';
+              promptColor = '#ff4757';
             } else if (
               dist2D(
                 p.x,
@@ -2860,6 +3034,7 @@ class LabEscapeGame {
       }
 
       promptEl.textContent = prompt;
+      promptEl.style.color = promptColor;
       promptEl.classList.toggle('hidden', !prompt);
 
       const mateRevivingMe = mate ? this.reviveProgress[mate.index] ?? 0 : 0;
