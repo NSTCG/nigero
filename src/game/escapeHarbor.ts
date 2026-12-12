@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { createRng } from '../procgen/labGenerator';
 import { Vec2 } from '../types';
 import { BOAT_DECK_Y, createRescueBoatModel } from './boatModel';
+import { getPerfProfile } from './quality';
 import {
   createConcreteTextures,
   createHazardStripeTexture,
@@ -368,15 +369,20 @@ export function buildEscapeHarbor(
   root.add(sunLight);
   root.add(sunLight.target);
 
-  const horizonBounce = new THREE.DirectionalLight(pal.horizon, 0.55);
-  horizonBounce.position.set(
-    labCenter - pal.sunDir.x * 55,
-    18,
-    labCenter - pal.sunDir.z * 55
-  );
-  horizonBounce.target.position.set(labCenter, HARBOR_TOP_DECK_Y, labCenter);
-  root.add(horizonBounce);
-  root.add(horizonBounce.target);
+  // Weak GPUs drop the subtle horizon fill & stair glow — during the escape
+  // sequence the harbor stacks ON TOP of the world's lights, and every extra
+  // light is a per-fragment cost across all materials. Sun + sky fill remain.
+  if (!getPerfProfile().lowEndGpu) {
+    const horizonBounce = new THREE.DirectionalLight(pal.horizon, 0.55);
+    horizonBounce.position.set(
+      labCenter - pal.sunDir.x * 55,
+      18,
+      labCenter - pal.sunDir.z * 55
+    );
+    horizonBounce.target.position.set(labCenter, HARBOR_TOP_DECK_Y, labCenter);
+    root.add(horizonBounce);
+    root.add(horizonBounce.target);
+  }
 
   // =========================================================================
   // 3. 360° REFLECTIVE OCEAN WATER SPREADING FORWARD & BEHIND THE LAB
@@ -660,13 +666,15 @@ export function buildEscapeHarbor(
     }
   }
 
-  const stairGlowLight = new THREE.PointLight(
-    pal.horizon.clone().lerp(new THREE.Color(0x9be7ff), 0.35),
-    2.2,
-    13
-  );
-  stairGlowLight.position.set(0, 3.2, -3.1);
-  harborLocal.add(stairGlowLight);
+  if (!getPerfProfile().lowEndGpu) {
+    const stairGlowLight = new THREE.PointLight(
+      pal.horizon.clone().lerp(new THREE.Color(0x9be7ff), 0.35),
+      2.2,
+      13
+    );
+    stairGlowLight.position.set(0, 3.2, -3.1);
+    harborLocal.add(stairGlowLight);
+  }
 
   // Sliding Armored Stair Bulkhead Hatch Leaves (open until player reaches boat, then close flush!)
   const hatchWidth = holeMaxX - holeMinX + 0.2;

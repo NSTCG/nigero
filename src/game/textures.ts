@@ -51,21 +51,9 @@ function finalizeTex(
   tex.repeat.set(repeatX, repeatY);
   if (srgb) tex.colorSpace = THREE.SRGBColorSpace;
   // Anisotropic filtering keeps grazing-angle floors/walls crisp. Desktop
-  // gets the full 16 taps; phones drop to 4 (sampling cost on weak GPUs).
+  // gets the full 16 taps; phones use 8 (half the sampling cost, same look).
   tex.anisotropy = getPerfProfile().anisotropy;
   return tex;
-}
-
-/**
- * Canvas resolution for the big PBR sets (floor / wall / ceiling).
- * Desktop paints 1024² via a 2x transform over 512-space coordinates;
- * phones halve to 512² through the perf profile — texture memory bandwidth
- * and mipmap upload cost matter a lot on tiled mobile GPUs. All painting
- * code stays in 512-space, so only the scale factor changes.
- */
-function bigTexSize(): { size: number; drawScale: number } {
-  const size = Math.max(256, Math.round(1024 * getPerfProfile().textureScale));
-  return { size, drawScale: size / 512 };
 }
 
 /** True when a canvas backend exists (browsers / XR webviews, not node tests). */
@@ -124,13 +112,13 @@ export function createFloorTextures(
   palette: ThemePalette = DEFAULT_FLOOR_PALETTE,
   pattern: FloorPattern = 'tile'
 ): PbrTextureSet {
-  // PBR canvas painted in 512-space via a scale transform: desktop renders
-  // 1024², phones drop to 512² (see bigTexSize) with zero coordinate churn.
-  const { size, drawScale } = bigTexSize();
+  // AAA 1024² canvas; all drawing below stays in 512-space via a 2x transform
+  // so every painted detail lands at double resolution with zero coordinate churn.
+  const size = 1024;
   const { col, bump, rough, cCtx, bCtx, rCtx } = makeCanvas(size);
-  cCtx.scale(drawScale, drawScale);
-  bCtx.scale(drawScale, drawScale);
-  rCtx.scale(drawScale, drawScale);
+  cCtx.scale(2, 2);
+  bCtx.scale(2, 2);
+  rCtx.scale(2, 2);
 
   cCtx.fillStyle = palette.base;
   cCtx.fillRect(0, 0, size, size);
@@ -317,13 +305,13 @@ export function createWallTextures(
   palette: ThemePalette = DEFAULT_WALL_PALETTE,
   pattern: WallPattern = 'panel'
 ): PbrTextureSet {
-  // PBR canvas painted in 512-space via a scale transform: desktop renders
-  // 1024², phones drop to 512² (see bigTexSize) with zero coordinate churn.
-  const { size, drawScale } = bigTexSize();
+  // AAA 1024² canvas; all drawing below stays in 512-space via a 2x transform
+  // so every painted detail lands at double resolution with zero coordinate churn.
+  const size = 1024;
   const { col, bump, rough, cCtx, bCtx, rCtx } = makeCanvas(size);
-  cCtx.scale(drawScale, drawScale);
-  bCtx.scale(drawScale, drawScale);
-  rCtx.scale(drawScale, drawScale);
+  cCtx.scale(2, 2);
+  bCtx.scale(2, 2);
+  rCtx.scale(2, 2);
 
   cCtx.fillStyle = palette.base;
   cCtx.fillRect(0, 0, size, size);
@@ -558,13 +546,13 @@ export function createCeilingTextures(
   repeat: number,
   palette: ThemePalette = DEFAULT_CEIL_PALETTE
 ): PbrTextureSet {
-  // PBR canvas painted in 512-space via a scale transform: desktop renders
-  // 1024², phones drop to 512² (see bigTexSize) with zero coordinate churn.
-  const { size, drawScale } = bigTexSize();
+  // AAA 1024² canvas; all drawing below stays in 512-space via a 2x transform
+  // so every painted detail lands at double resolution with zero coordinate churn.
+  const size = 1024;
   const { col, bump, rough, cCtx, bCtx, rCtx } = makeCanvas(size);
-  cCtx.scale(drawScale, drawScale);
-  bCtx.scale(drawScale, drawScale);
-  rCtx.scale(drawScale, drawScale);
+  cCtx.scale(2, 2);
+  bCtx.scale(2, 2);
+  rCtx.scale(2, 2);
 
   cCtx.fillStyle = palette.base;
   cCtx.fillRect(0, 0, size, size);

@@ -3,10 +3,14 @@
  *
  * Detected once at startup (before the WebGLRenderer and any scene/texture
  * construction) from device capabilities, then read by every subsystem that
- * owns a quality knob. Low-end phones (e.g. Vivo Y20G / Helio G85 /
- * Mali-G52 MC2) get a automatically lighter pipeline: lower render-buffer
- * cap, no MSAA, cheap anisotropy, half-size textures, fewer particles and
- * slower canvas-screen redraws. Desktops keep the full AAA settings.
+ * owns a quality knob.
+ *
+ * SHARPNESS-FIRST POLICY: phones always render at native device resolution —
+ * the pixel-ratio cap never scales DPI down (blurriness is unacceptable).
+ * Performance instead comes from shader & fillrate costs that are invisible
+ * on screen: MSAA off, cheap anisotropic filtering, fewer dynamic lights on
+ * weak GPUs, no IBL on weak GPUs, fewer particles & canvas redraws.
+ * Desktops keep the full AAA settings.
  */
 
 export interface PerfProfile {
@@ -14,20 +18,20 @@ export interface PerfProfile {
   mobile: boolean;
   /** Known-weak GPU class (Mali-G5x, old Adreno, PowerVR, legacy Apple). */
   lowEndGpu: boolean;
-  /** Cap applied to devicePixelRatio — fragment cost scales with its square. */
+  /**
+   * Cap applied to devicePixelRatio. Set to 3 on mobile so every real phone
+   * renders NATIVE (no device reports above 3) while pathological webview
+   * DPR values stay bounded. Desktop caps at 2 as before.
+   */
   pixelRatioCap: number;
   /** MSAA is bandwidth-heavy on tiled mobile GPUs: phones render without it. */
   antialias: boolean;
   /** Anisotropic filtering taps (grazing-angle texture sharpness). */
   anisotropy: number;
-  /** Multiplier on base canvas-texture resolution (1 = full res). */
-  textureScale: number;
   /** Multiplier on decorative particle counts (dust, spores). */
   particleScale: number;
-  /** Multiplier on canvas-screen (TV) redraw intervals — uploads are costly. */
+  /** Multiplier on canvas-screen (TV/watch) redraw intervals. */
   tvRedrawScale: number;
-  /** Dynamically scale the render buffer to hold a smooth frame rate. */
-  adaptiveResolution: boolean;
 }
 
 const profile: PerfProfile = {
@@ -36,10 +40,8 @@ const profile: PerfProfile = {
   pixelRatioCap: 2,
   antialias: true,
   anisotropy: 16,
-  textureScale: 1,
   particleScale: 1,
   tvRedrawScale: 1,
-  adaptiveResolution: false,
 };
 
 let detected = false;
@@ -109,16 +111,16 @@ export function detectPerfProfile(): PerfProfile {
   profile.lowEndGpu = lowEndGpu;
 
   if (mobile) {
-    // Tiled mobile GPUs choke on PBR scenes above ~1.5x DPR. Weak GPUs
-    // (Mali-G52 class) start even lower; adaptive resolution recovers the
-    // rest automatically if the device can still hold a smooth frame rate.
-    profile.pixelRatioCap = lowEndGpu ? 1.25 : 1.6;
+    // NATIVE resolution — never blur the image to buy frames.
+    profile.pixelRatioCap = 3;
+    // MSAA multiplies bandwidth on tiled GPUs; at native DPR edges stay clean.
     profile.antialias = false;
-    profile.anisotropy = 4;
-    profile.textureScale = 0.5;
+    // 8 taps keep grazing angles crisp at half the sampling cost of 16.
+    profile.anisotropy = 8;
+    // Transparent point sprites cost overdraw — phones get half the count.
     profile.particleScale = 0.5;
+    // Canvas texture uploads are costly — phones redraw at half rate.
     profile.tvRedrawScale = 2;
-    profile.adaptiveResolution = true;
   }
   return profile;
 }

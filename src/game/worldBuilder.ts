@@ -1899,8 +1899,14 @@ export function buildLabWorld(
     root.add(housingInst);
   }
 
+  // Light pool: the N nearest fixtures get real PointLights each frame.
+  // Weak GPUs run 2 instead of 3 — every dynamic light is a per-fragment
+  // cost on ALL standard materials in forward rendering, so one fewer light
+  // is a ~15% lighting-shader win with a barely-noticeable coverage change
+  // (the third-nearest fixture still glows via its emissive tube material).
+  const lightPoolSize = getPerfProfile().lowEndGpu ? 2 : 3;
   const lightPool: THREE.PointLight[] = [];
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < lightPoolSize; i++) {
     const pl = new THREE.PointLight(0x9be7ff, 1.7, 14.5, 1.55);
     pl.position.set(0, wallHeight - 0.36, 0);
     root.add(pl);

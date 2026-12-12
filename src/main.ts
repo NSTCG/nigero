@@ -134,13 +134,6 @@ class LabEscapeGame {
   private lastClockTime = performance.now();
   private netSendTimer = 0;
 
-  // ---- ADAPTIVE RENDER RESOLUTION (mobile smoothness guard) ----
-  /** Multiplier applied on top of the pixel-ratio cap; lowered when frames run long. */
-  private renderScale = 1;
-  /** Exponential moving average of raw frame times (ms). */
-  private frameTimeEma = 16.7;
-  private lastAdaptAt = 0;
-
   // Persistent scene-mood instances — tick() mutates these in place instead
   // of allocating a Color/FogExp2 every frame (GC churn on weak phones).
   private bgColorTheme = new THREE.Color();
@@ -212,13 +205,17 @@ class LabEscapeGame {
     // Image-based lighting: a PMREM room environment gives every PBR surface
     // (brushed steel, glass, boat gelcoat) believable reflections at a low
     // intensity that lifts metals without washing out the moody themes.
-    try {
-      const pmrem = new THREE.PMREMGenerator(this.renderer);
-      this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-      this.scene.environmentIntensity = 0.22;
-      pmrem.dispose();
-    } catch {
-      // Environment reflections are a quality bonus, never a hard dependency
+    // Weak GPUs skip it entirely — one less per-fragment texture fetch on
+    // every standard material, at ~zero visual cost at 0.22 intensity.
+    if (!getPerfProfile().lowEndGpu) {
+      try {
+        const pmrem = new THREE.PMREMGenerator(this.renderer);
+        this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+        this.scene.environmentIntensity = 0.22;
+        pmrem.dispose();
+      } catch {
+        // Environment reflections are a quality bonus, never a hard dependency
+      }
     }
 
     this.scene.background = new THREE.Color(this.theme.backgroundColor);
@@ -644,47 +641,16 @@ class LabEscapeGame {
   }
 
   /**
-   * Render-buffer resolution. Phones used to render at up to 2.5x DPR, which
-   * quadruples fragment load on tiled mobile GPUs — the main cause of lag
-   * while looking around. The profile now caps DPR (1.25x on weak GPUs,
-   * 1.6x on flagships) and the adaptive-resolution controller scales it
-   * further down whenever measured frame times run long.
+   * Render-buffer resolution. SHARPNESS-FIRST: phones render at NATIVE
+   * device resolution — the profile cap (3x) never scales DPI down because
+   * blurriness is unacceptable. Performance comes from the other knobs in
+   * the quality profile instead (MSAA off, cheap anisotropy, fewer dynamic
+   * lights & no IBL on weak GPUs).
    */
   private applyPixelRatio(): void {
     const dpr = window.devicePixelRatio || 1;
     const cap = this.inXr ? 1.0 : getPerfProfile().pixelRatioCap;
-    this.renderer.setPixelRatio(Math.min(dpr, cap) * this.renderScale);
-  }
-
-  /**
-   * Adaptive resolution: sample raw frame times, keep an EMA, and nudge the
-   * render scale down (hold smoothness) or back up (recover sharpness) every
-   * ~1.5s. Disabled in XR (compositor owns the framebuffer) and during the
-   * first seconds after load while shaders warm up.
-   */
-  private adaptResolution(rawFrameMs: number, nowMs: number): void {
-    if (
-      !getPerfProfile().adaptiveResolution ||
-      this.inXr ||
-      nowMs < 5000
-    ) {
-      return;
-    }
-    this.frameTimeEma += (rawFrameMs - this.frameTimeEma) * 0.05;
-    if (nowMs - this.lastAdaptAt < 1500) return;
-    this.lastAdaptAt = nowMs;
-    let next = this.renderScale;
-    if (this.frameTimeEma > 23) {
-      // Sustained below ~43fps — shed pixels.
-      next = Math.max(0.6, this.renderScale - 0.15);
-    } else if (this.frameTimeEma < 14.5 && this.renderScale < 1) {
-      // Comfortable headroom (>~69fps) — win resolution back.
-      next = Math.min(1, this.renderScale + 0.1);
-    }
-    if (next !== this.renderScale) {
-      this.renderScale = next;
-      this.applyPixelRatio();
-    }
+    this.renderer.setPixelRatio(Math.min(dpr, cap));
   }
 
   /** Persistent FogExp2 instance reused across frames (no per-frame alloc). */
@@ -728,7 +694,7 @@ class LabEscapeGame {
     this.perfOverlay.textContent =
       `FPS ${fps.toFixed(1)}\n` +
       `calls ${info.calls}  tris ${(info.triangles / 1000).toFixed(1)}k\n` +
-      `scale ${this.renderScale.toFixed(2)}  dpr ${this.renderer.getPixelRatio().toFixed(2)}`;
+      `dpr ${this.renderer.getPixelRatio().toFixed(2)}`;
   }
 
   private applyBrightnessSetting(): void {
@@ -1539,7 +1505,6 @@ class LabEscapeGame {
     );
     const dt = Math.min(0.05, Math.max(0.001, rawFrameMs / 1000));
     this.lastClockTime = nowMs;
-    this.adaptResolution(rawFrameMs, nowMs);
 
     if (this.toastTimer > 0) {
       this.toastTimer -= dt;

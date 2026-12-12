@@ -16,6 +16,7 @@ import {
   resolveCircleCollisions,
   worldToCell,
 } from './collision';
+import { getPerfProfile } from './quality';
 
 function normalizeAngle(a: number): number {
   while (a > Math.PI) a -= Math.PI * 2;
@@ -1437,7 +1438,12 @@ export class SpecimenController {
 
     this.auraLight = new THREE.PointLight(0xaa101a, 1.35, 8.2);
     this.auraLight.position.set(0, 1.55, 0.25);
-    this.group.add(this.auraLight);
+    // Weak GPUs skip the ambient aura light entirely (the piercing eye light
+    // stays — it's the scare). A detached light costs zero shader time; the
+    // intensity/color animations below keep running harmlessly on it.
+    if (!getPerfProfile().lowEndGpu) {
+      this.group.add(this.auraLight);
+    }
   }
 
   private buildFovRadarMesh(): THREE.Mesh {
