@@ -20,6 +20,7 @@ import {
   recordTeamEscape,
 } from './game/leaderboard';
 import { PlayerAvatar } from './game/playerController';
+import { detectPerfProfile, getPerfProfile } from './game/quality';
 import { SpecimenController } from './game/specimen';
 import {
   INTRO_BEATS,
@@ -132,6 +133,25 @@ class LabEscapeGame {
   private cameraShake = 0;
   private lastClockTime = performance.now();
   private netSendTimer = 0;
+
+  // ---- ADAPTIVE RENDER RESOLUTION (mobile smoothness guard) ----
+  /** Multiplier applied on top of the pixel-ratio cap; lowered when frames run long. */
+  private renderScale = 1;
+  /** Exponential moving average of raw frame times (ms). */
+  private frameTimeEma = 16.7;
+  private lastAdaptAt = 0;
+
+  // Persistent scene-mood instances — tick() mutates these in place instead
+  // of allocating a Color/FogExp2 every frame (GC churn on weak phones).
+  private bgColorTheme = new THREE.Color();
+  private bgColorBlack = new THREE.Color(0x000000);
+  private fogInst: THREE.FogExp2 | null = null;
+  private tubeColorCache = new THREE.Color();
+
+  // ---- OPTIONAL PERF OVERLAY (?perf=1) ----
+  private perfOverlay: HTMLDivElement | null = null;
+  private perfFrames = 0;
+  private perfLastSample = 0;
   private guestRevivingMate = false;
   private xrSupported = false;
   private inXr = false;
@@ -170,14 +190,20 @@ class LabEscapeGame {
   };
 
   constructor() {
+    // Quality profile must exist before renderer/scene/texture construction:
+    // it decides MSAA, pixel-ratio cap, anisotropy, texture & particle scale.
+    detectPerfProfile();
+    this.initPerfOverlay();
     this.canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
     this.renderer = new THREE.WebGLRenderer({
       canvas: this.canvas,
-      antialias: true,
+      // MSAA off on phones: it multiplies bandwidth on tiled mobile GPUs and
+      // is the single biggest "looking around stutters" contributor.
+      antialias: getPerfProfile().antialias,
       stencil: false,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.applyPixelRatio();
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.xr.enabled = true;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -618,14 +644,91 @@ class LabEscapeGame {
   }
 
   /**
-   * Render-buffer resolution: phones get a higher pixel-ratio cap so the
-   * spatial UI's canvas text rasterizes crisply on high-DPI screens
-   * (desktop/VR stay capped for performance).
+   * Render-buffer resolution. Phones used to render at up to 2.5x DPR, which
+   * quadruples fragment load on tiled mobile GPUs — the main cause of lag
+   * while looking around. The profile now caps DPR (1.25x on weak GPUs,
+   * 1.6x on flagships) and the adaptive-resolution controller scales it
+   * further down whenever measured frame times run long.
    */
   private applyPixelRatio(): void {
     const dpr = window.devicePixelRatio || 1;
-    const cap = this.inXr ? 1.0 : this.mobileUi ? 2.5 : 2;
-    this.renderer.setPixelRatio(Math.min(dpr, cap));
+    const cap = this.inXr ? 1.0 : getPerfProfile().pixelRatioCap;
+    this.renderer.setPixelRatio(Math.min(dpr, cap) * this.renderScale);
+  }
+
+  /**
+   * Adaptive resolution: sample raw frame times, keep an EMA, and nudge the
+   * render scale down (hold smoothness) or back up (recover sharpness) every
+   * ~1.5s. Disabled in XR (compositor owns the framebuffer) and during the
+   * first seconds after load while shaders warm up.
+   */
+  private adaptResolution(rawFrameMs: number, nowMs: number): void {
+    if (
+      !getPerfProfile().adaptiveResolution ||
+      this.inXr ||
+      nowMs < 5000
+    ) {
+      return;
+    }
+    this.frameTimeEma += (rawFrameMs - this.frameTimeEma) * 0.05;
+    if (nowMs - this.lastAdaptAt < 1500) return;
+    this.lastAdaptAt = nowMs;
+    let next = this.renderScale;
+    if (this.frameTimeEma > 23) {
+      // Sustained below ~43fps — shed pixels.
+      next = Math.max(0.6, this.renderScale - 0.15);
+    } else if (this.frameTimeEma < 14.5 && this.renderScale < 1) {
+      // Comfortable headroom (>~69fps) — win resolution back.
+      next = Math.min(1, this.renderScale + 0.1);
+    }
+    if (next !== this.renderScale) {
+      this.renderScale = next;
+      this.applyPixelRatio();
+    }
+  }
+
+  /** Persistent FogExp2 instance reused across frames (no per-frame alloc). */
+  private getSceneFog(): THREE.FogExp2 {
+    if (!this.fogInst) {
+      this.fogInst = new THREE.FogExp2(
+        this.theme.fogColor,
+        this.getBrightnessConfig().fogDensity
+      );
+    }
+    return this.fogInst;
+  }
+
+  /** Tiny FPS/draw-call overlay for on-device tuning (?perf=1 in the URL). */
+  private initPerfOverlay(): void {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('perf') !== '1') return;
+      const el = document.createElement('div');
+      el.style.cssText =
+        'position:fixed;top:8px;left:8px;z-index:99999;padding:6px 10px;' +
+        'font:12px/1.5 monospace;color:#7CFC00;background:rgba(0,0,0,0.65);' +
+        'border:1px solid #2e5e2e;border-radius:6px;pointer-events:none;' +
+        'white-space:pre;';
+      document.body.appendChild(el);
+      this.perfOverlay = el;
+      this.perfLastSample = performance.now();
+    } catch {
+      // Overlay is a debugging aid; never a hard dependency.
+    }
+  }
+
+  private updatePerfOverlay(nowMs: number): void {
+    if (!this.perfOverlay) return;
+    this.perfFrames++;
+    if (nowMs - this.perfLastSample < 500) return;
+    const fps = (this.perfFrames * 1000) / (nowMs - this.perfLastSample);
+    this.perfFrames = 0;
+    this.perfLastSample = nowMs;
+    const info = this.renderer.info.render;
+    this.perfOverlay.textContent =
+      `FPS ${fps.toFixed(1)}\n` +
+      `calls ${info.calls}  tris ${(info.triangles / 1000).toFixed(1)}k\n` +
+      `scale ${this.renderScale.toFixed(2)}  dpr ${this.renderer.getPixelRatio().toFixed(2)}`;
   }
 
   private applyBrightnessSetting(): void {
@@ -1430,11 +1533,13 @@ class LabEscapeGame {
   }
 
   private tick = (nowMs: number): void => {
-    const dt = Math.min(
-      0.05,
-      Math.max(0.001, (nowMs - this.lastClockTime) / 1000)
+    const rawFrameMs = Math.min(
+      250,
+      Math.max(0.5, nowMs - this.lastClockTime)
     );
+    const dt = Math.min(0.05, Math.max(0.001, rawFrameMs / 1000));
     this.lastClockTime = nowMs;
+    this.adaptResolution(rawFrameMs, nowMs);
 
     if (this.toastTimer > 0) {
       this.toastTimer -= dt;
@@ -1528,7 +1633,7 @@ class LabEscapeGame {
         this.monster.fovMesh.visible = false;
       }
       if (this.harbor) this.harbor.root.visible = false;
-      this.scene.background = new THREE.Color(0x000000);
+      this.scene.background = this.bgColorBlack;
       this.scene.fog = null;
 
       if (localP) {
@@ -1593,11 +1698,13 @@ class LabEscapeGame {
         this.monster.group.visible = true;
         this.monster.fovMesh.visible = true;
       }
-      this.scene.background = new THREE.Color(this.theme.backgroundColor);
-      this.scene.fog = new THREE.FogExp2(
-        this.theme.fogColor,
-        this.getBrightnessConfig().fogDensity
+      this.scene.background = this.bgColorTheme.setHex(
+        this.theme.backgroundColor
       );
+      const wakeFog = this.getSceneFog();
+      wakeFog.color.setHex(this.theme.fogColor);
+      wakeFog.density = this.getBrightnessConfig().fogDensity;
+      this.scene.fog = wakeFog;
 
       this.vrUi.group.visible = false;
       this.vrUi.hudPromptMesh.visible = false;
@@ -1629,11 +1736,13 @@ class LabEscapeGame {
         this.monster.fovMesh.visible = true;
       }
       if (this.phase === 'playing') {
-        this.scene.background = new THREE.Color(this.theme.backgroundColor);
-        this.scene.fog = new THREE.FogExp2(
-          this.theme.fogColor,
-          this.getBrightnessConfig().fogDensity
+        this.scene.background = this.bgColorTheme.setHex(
+          this.theme.backgroundColor
         );
+        const playFog = this.getSceneFog();
+        playFog.color.setHex(this.theme.fogColor);
+        playFog.density = this.getBrightnessConfig().fogDensity;
+        this.scene.fog = playFog;
       }
       this.vrUi.group.visible = false;
       if (this.inXr) {
@@ -1666,6 +1775,7 @@ class LabEscapeGame {
     );
     this.updateCabinRings();
     this.renderFrame();
+    this.updatePerfOverlay(nowMs);
     this.input.endFrame();
   };
 
@@ -2067,7 +2177,9 @@ class LabEscapeGame {
 
   private renderThrottledWatch(dt: number, localIdx: number): void {
     this.watchTimer += dt;
-    if (this.watchTimer >= 0.066) {
+    // Full-maze canvas radar redraw + texture upload — phones halve the rate.
+    const interval = 0.066 * getPerfProfile().tvRedrawScale;
+    if (this.watchTimer >= interval) {
       this.watchTimer = 0;
       const snaps = this.players.map((p) => p.snapshot());
       const localP = this.players[localIdx];
@@ -2836,7 +2948,7 @@ class LabEscapeGame {
     const localP = this.players[this.localPlayerIndex];
     const refX = localP?.x ?? 9;
     const refZ = localP?.z ?? 9;
-    const tubeCol = new THREE.Color(this.theme.lightTubeColor);
+    const tubeCol = this.tubeColorCache.setHex(this.theme.lightTubeColor);
 
     const scored: { lf: LightVisual; flicker: number; distP: number }[] = [];
 

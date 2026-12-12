@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { createRng } from '../procgen/labGenerator';
 import { LabLayout } from '../types';
+import { getPerfProfile } from './quality';
 import {
   createBioSpillTexture,
   createBlastDoorTexture,
@@ -1908,8 +1909,9 @@ export function buildLabWorld(
 
   // =========================================================================
   // FLOATING AIRBORNE LAB DUST / BIO-SPORES
+  // Transparent point sprites cost overdraw — phones get half the count.
   // =========================================================================
-  const dustCount = 440;
+  const dustCount = Math.round(440 * getPerfProfile().particleScale);
   const dustPos = new Float32Array(dustCount * 3);
   for (let i = 0; i < dustCount; i++) {
     dustPos[i * 3] = rng() * worldSize;
@@ -1934,7 +1936,7 @@ export function buildLabWorld(
   root.add(dustPoints);
 
   // Second, larger & fainter spore layer drifting the opposite way
-  const dust2Count = 160;
+  const dust2Count = Math.round(160 * getPerfProfile().particleScale);
   const dust2Pos = new Float32Array(dust2Count * 3);
   for (let i = 0; i < dust2Count; i++) {
     dust2Pos[i * 3] = rng() * worldSize;

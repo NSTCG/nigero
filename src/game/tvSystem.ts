@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { createRng } from '../procgen/labGenerator';
 import { LabLayout } from '../types';
+import { getPerfProfile } from './quality';
 import { LocationTheme } from './themes';
 import { pickLevelFragments, StoryFragment } from './storySystem';
 
@@ -427,6 +428,9 @@ export function buildTvNetwork(
       return collectedCount;
     },
     update: (dt, nowMs, playerPos) => {
+      // Canvas-screen uploads are expensive on weak GPUs — phones redraw at
+      // half rate via the perf profile (active ~7fps, idle ~1fps).
+      const redrawScale = getPerfProfile().tvRedrawScale;
       for (const unit of units) {
         const d = Math.hypot(
           unit.group.position.x - playerPos.x,
@@ -480,7 +484,7 @@ export function buildTvNetwork(
         unit.redrawTimer -= dt;
         if (unit.redrawTimer <= 0) {
           const active = unit.powered && unit.state !== 'idle';
-          unit.redrawTimer = active ? 0.07 : 0.5;
+          unit.redrawTimer = active ? 0.07 * redrawScale : 0.5 * redrawScale;
           if (active) {
             drawActiveScreen(
               unit,
