@@ -49,6 +49,18 @@ export class PlayerAvatar {
   public yaw = 0;
   public pitch = 0;
 
+  // Velocity-continuity state: movement eases into/away from target speed
+  // (frame-rate independent exponential) instead of snapping — smoother
+  // starts/stops and steadier wall sliding.
+  private velX = 0;
+  private velZ = 0;
+
+  // Reused per-frame temporaries (updateVisuals) — zero GC churn.
+  private tmpVec3 = new THREE.Vector3();
+  private tmpVec3b = new THREE.Vector3();
+  private tmpQuat = new THREE.Quaternion();
+  private lastCellKey = '';
+
   // Smooth interpolation targets & current rendered pose for Partner / Split-screen
   private renderX: number;
   private renderZ: number;
@@ -253,6 +265,12 @@ export class PlayerAvatar {
     };
   }
 
+  /** Kills residual movement velocity (teleports: hiding-spot exits, etc.). */
+  public cancelMovement(): void {
+    this.velX = 0;
+    this.velZ = 0;
+  }
+
   public move(
     moveForward: number,
     moveRight: number,
@@ -263,14 +281,39 @@ export class PlayerAvatar {
   ): void {
     if (!this.alive || this.downed || this.hidingSpotId !== null) {
       this.fpMoveSpeed01 = 0;
+      this.velX = 0;
+      this.velZ = 0;
       return;
     }
-    if (Math.abs(moveForward) < 0.01 && Math.abs(moveRight) < 0.01) {
+    const hasInput =
+      !(Math.abs(moveForward) < 0.01 && Math.abs(moveRight) < 0.01);
+
+    if (!hasInput) {
+      // Ease to a stop instead of hard-freezing (smooth stick release).
       this.fpMoveSpeed01 = 0;
+      const decK = 1 - Math.exp(-dt / 0.045);
+      this.velX -= this.velX * decK;
+      this.velZ -= this.velZ * decK;
+      if (
+        Math.abs(this.velX) < 0.01 &&
+        Math.abs(this.velZ) < 0.01
+      ) {
+        this.velX = 0;
+        this.velZ = 0;
+        return;
+      }
+      const coast = resolveCircleCollisions(
+        this.x + this.velX * dt,
+        this.z + this.velZ * dt,
+        0.38,
+        layout.colliders
+      );
+      this.x = coast.x;
+      this.z = coast.z;
       return;
     }
 
-    const len = Math.hypot(moveForward, moveRight);
+    const len = Math.sqrt(moveForward * moveForward + moveRight * moveRight);
     const nf = len > 1 ? moveForward / len : moveForward;
     const nr = len > 1 ? moveRight / len : moveRight;
     this.fpMoveSpeed01 = Math.min(1, len);
@@ -278,7 +321,7 @@ export class PlayerAvatar {
     let fwdX = -Math.sin(this.yaw);
     let fwdZ = -Math.cos(this.yaw);
     if (inXr) {
-      const wd = new THREE.Vector3();
+      const wd = this.tmpVec3;
       this.camera.getWorldDirection(wd);
       wd.y = 0;
       if (wd.lengthSq() > 1e-4) {
@@ -290,12 +333,17 @@ export class PlayerAvatar {
     const rightX = -fwdZ;
     const rightZ = fwdX;
 
-    const vx = (fwdX * nf + rightX * nr) * speed;
-    const vz = (fwdZ * nf + rightZ * nr) * speed;
+    const targetVx = (fwdX * nf + rightX * nr) * speed;
+    const targetVz = (fwdZ * nf + rightZ * nr) * speed;
+
+    // Exponential approach to target velocity — identical feel at 30/60/90fps.
+    const accK = 1 - Math.exp(-dt / 0.06);
+    this.velX += (targetVx - this.velX) * accK;
+    this.velZ += (targetVz - this.velZ) * accK;
 
     const next = resolveCircleCollisions(
-      this.x + vx * dt,
-      this.z + vz * dt,
+      this.x + this.velX * dt,
+      this.z + this.velZ * dt,
       0.38,
       layout.colliders
     );
@@ -314,23 +362,29 @@ export class PlayerAvatar {
     this.fpInteractHeld = interactHeld;
 
     const cell = worldToCell(this.x, this.z, layout);
-    this.discoveredCells.add(`${cell.cx},${cell.cz}`);
-    for (const [dx, dz] of [
-      [1, 0],
-      [-1, 0],
-      [0, 1],
-      [0, -1],
-    ]) {
-      const nx = cell.cx + dx;
-      const nz = cell.cz + dz;
-      if (
-        nx >= 0 &&
-        nz >= 0 &&
-        nx < layout.gridSize &&
-        nz < layout.gridSize &&
-        layout.cells[nz][nx] !== 'wall'
-      ) {
-        this.discoveredCells.add(`${nx},${nz}`);
+    // Cache the cell key: avoids a string allocation + Set churn every frame;
+    // neighborhood discovery only re-runs when the player actually changes cell.
+    const cellKey = `${cell.cx},${cell.cz}`;
+    if (cellKey !== this.lastCellKey) {
+      this.lastCellKey = cellKey;
+      this.discoveredCells.add(cellKey);
+      for (const [dx, dz] of [
+        [1, 0],
+        [-1, 0],
+        [0, 1],
+        [0, -1],
+      ]) {
+        const nx = cell.cx + dx;
+        const nz = cell.cz + dz;
+        if (
+          nx >= 0 &&
+          nz >= 0 &&
+          nx < layout.gridSize &&
+          nz < layout.gridSize &&
+          layout.cells[nz][nx] !== 'wall'
+        ) {
+          this.discoveredCells.add(`${nx},${nz}`);
+        }
       }
     }
 
@@ -389,16 +443,21 @@ export class PlayerAvatar {
           | undefined;
         if (watchScreen) {
           watchScreen.rotation.set(-Math.PI / 2, 0, 0);
-          this.camera.updateMatrixWorld(true);
+          // Ancestor-only matrix refresh: the previous camera.updateMatrixWorld(true)
+          // force-traversed the whole camera subtree (hands, fingers, curtain)
+          // every frame — wasted CPU on weak phones.
+          this.wristWatchGroup.updateWorldMatrix(true, false);
           // Camera forward (-Z) blended slightly up (+Y) as wrist rises so screen 12 o'clock matches camera forward
-          const camRefDir = new THREE.Vector3(
+          const camRefDir = this.tmpVec3.set(
             0,
             THREE.MathUtils.lerp(0.08, 0.72, this.fpWatchLerp),
             THREE.MathUtils.lerp(-1.0, -0.69, this.fpWatchLerp)
           ).normalize();
-          const watchInv = new THREE.Quaternion();
+          const watchInv = this.tmpQuat;
           this.wristWatchGroup.getWorldQuaternion(watchInv).invert();
-          const localDir = camRefDir.clone().applyQuaternion(watchInv);
+          const localDir = this.tmpVec3b
+            .copy(camRefDir)
+            .applyQuaternion(watchInv);
           const localAngle = Math.atan2(localDir.x, -localDir.z);
           watchScreen.rotation.z = -localAngle;
         }

@@ -2615,6 +2615,7 @@ class LabEscapeGame {
       p.z = out.z;
     }
     p.hidingSpotId = null;
+    p.cancelMovement();
     if (p.index === this.localPlayerIndex) {
       this.sound.playHideToggle(false);
     }
@@ -2642,7 +2643,7 @@ class LabEscapeGame {
       return Math.abs(ndcX) < 0.45 && Math.abs(ndcY) < 0.5 ? 'tap' : null;
     }
 
-    localP.camera.updateMatrixWorld(true);
+    localP.camera.updateWorldMatrix(true, false);
     this.sceneTapRaycaster.setFromCamera(
       new THREE.Vector2(ndcX, ndcY),
       localP.camera

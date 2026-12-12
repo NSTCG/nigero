@@ -84,6 +84,9 @@ export function resolveCircleCollisions(
   let pz = z;
 
   for (let pass = 0; pass < 3; pass++) {
+    // Early-out: when a pass resolves every overlap, further passes are
+    // pure waste — the common case on open floors skips 2/3 of the work.
+    let anyHit = false;
     for (let i = 0; i < colliders.length; i++) {
       const box = colliders[i];
       const closestX = clamp(px, box.minX, box.maxX);
@@ -93,6 +96,7 @@ export function resolveCircleCollisions(
       const distSq = dx * dx + dz * dz;
 
       if (distSq < radius * radius) {
+        anyHit = true;
         const dist = Math.sqrt(distSq);
         if (dist > 1e-5) {
           const push = radius - dist;
@@ -112,6 +116,7 @@ export function resolveCircleCollisions(
         }
       }
     }
+    if (!anyHit) break;
   }
 
   return { x: px, z: pz };

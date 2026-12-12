@@ -25,6 +25,11 @@ export class InputManager {
   public touchLookDeltaY = 0;
   public touchRightStickX = 0;
   public touchRightStickY = 0;
+  // Smoothed stick deflections (jitter/quantization filtering, see pollPlayer1)
+  private smoothMoveFwd = 0;
+  private smoothMoveRight = 0;
+  private smoothStickX = 0;
+  private smoothStickY = 0;
   public rightStickTurnMode: 'smooth' | 'snap' | 'off' = 'snap';
   private rightStickSnapReady = true;
   private prevGamepadInteract = false;
@@ -141,7 +146,15 @@ export class InputManager {
     const btnRevive = document.getElementById('touch-btn-revive');
     const btnWatch = document.getElementById('touch-btn-watch');
 
-    // Helper: free-floating joystick across an entire half of the screen
+    // Helper: free-floating joystick across an entire half of the screen.
+    //
+    // MOBILE TOUCH HOT-PATH RULES:
+    // - Logical input values update synchronously on EVERY touch event (zero
+    //   input lag), but they are pure math — no DOM.
+    // - Zone geometry is cached once per touch: getBoundingClientRect() per
+    //   touchmove forces layout/reflow on high-rate touch panels.
+    // - Knob/base style writes are coalesced into ONE rAF flush per frame,
+    //   so style recalc + paint never compete with the render loop.
     const bindFloatingStick = (
       zone: HTMLElement,
       base: HTMLElement,
@@ -156,22 +169,69 @@ export class InputManager {
       let prevY = 0;
       const maxRadius = 46;
       const followRadius = 70;
+      const pad = 59;
+
+      // Cached zone rect — refreshed on touchstart & invalidated on resize.
+      let zoneRect: DOMRect | null = null;
+      const invalidateZoneRect = () => {
+        zoneRect = null;
+      };
+      window.addEventListener('resize', invalidateZoneRect, {
+        passive: true,
+      });
+      window.addEventListener('orientationchange', invalidateZoneRect, {
+        passive: true,
+      });
+
+      // rAF-coalesced DOM flush with an epoch guard so a touchend reset that
+      // lands after a flush was scheduled never gets overwritten by stale
+      // pending values.
+      let domPending = false;
+      let domEpoch = 0;
+      let pendingBasePlaced = false;
+      let pendingBaseLX = 0;
+      let pendingBaseLY = 0;
+      let pendingKx = 0;
+      let pendingKy = 0;
+      const scheduleDom = () => {
+        if (domPending) return;
+        const epoch = domEpoch;
+        domPending = true;
+        requestAnimationFrame(() => {
+          domPending = false;
+          if (epoch !== domEpoch) return;
+          if (pendingBasePlaced) {
+            pendingBasePlaced = false;
+            base.style.left = `${pendingBaseLX}px`;
+            base.style.top = `${pendingBaseLY}px`;
+            base.style.right = 'auto';
+            base.style.bottom = 'auto';
+            base.style.transform = 'translate(-50%, -50%)';
+          }
+          stickKnob.style.transform = `translate(calc(-50% + ${pendingKx}px), calc(-50% + ${pendingKy}px))`;
+        });
+      };
 
       const placeBase = (clientX: number, clientY: number) => {
-        const rect = zone.getBoundingClientRect();
-        const pad = 59;
+        if (!zoneRect) zoneRect = zone.getBoundingClientRect();
+        const rect = zoneRect;
         const lx = Math.max(pad, Math.min(rect.width - pad, clientX - rect.left));
         const ly = Math.max(pad, Math.min(rect.height - pad, clientY - rect.top));
-        base.style.left = `${lx}px`;
-        base.style.top = `${ly}px`;
-        base.style.right = 'auto';
-        base.style.bottom = 'auto';
-        base.style.transform = 'translate(-50%, -50%)';
+        pendingBaseLX = lx;
+        pendingBaseLY = ly;
+        pendingBasePlaced = true;
+        // Center updates synchronously — subsequent touchmove deltas depend on it.
         centerX = rect.left + lx;
         centerY = rect.top + ly;
+        scheduleDom();
       };
 
       const resetBaseHome = () => {
+        domEpoch++;
+        domPending = false;
+        pendingBasePlaced = false;
+        pendingKx = 0;
+        pendingKy = 0;
         base.classList.remove('active');
         base.style.top = 'auto';
         base.style.bottom = '84px';
@@ -190,23 +250,24 @@ export class InputManager {
       const applyDeflection = (clientX: number, clientY: number) => {
         let dx = clientX - centerX;
         let dy = clientY - centerY;
-        const dist = Math.hypot(dx, dy);
+        let dist = Math.sqrt(dx * dx + dy * dy);
 
-        // Free-moving follow: if thumb drags far, glide base along with thumb inside zone
+        // Free-moving follow: if thumb drags far, glide base along with thumb
         if (dist > followRadius && dist > 1e-3) {
           const pull = dist - followRadius;
-          const nx = dx / dist;
-          const ny = dy / dist;
-          placeBase(centerX + nx * pull, centerY + ny * pull);
+          placeBase(centerX + (dx / dist) * pull, centerY + (dy / dist) * pull);
           dx = clientX - centerX;
           dy = clientY - centerY;
+          dist = Math.sqrt(dx * dx + dy * dy);
         }
 
-        const clamped = Math.min(Math.hypot(dx, dy), maxRadius);
+        const clamped = Math.min(dist, maxRadius);
         const angle = Math.atan2(dy, dx);
         const kx = Math.cos(angle) * clamped;
         const ky = Math.sin(angle) * clamped;
-        stickKnob.style.transform = `translate(calc(-50% + ${kx}px), calc(-50% + ${ky}px))`;
+        pendingKx = kx;
+        pendingKy = ky;
+        scheduleDom();
 
         if (isRight) {
           this.touchRightStickX = kx / maxRadius;
@@ -226,6 +287,7 @@ export class InputManager {
           const t = e.changedTouches[0];
           if (!t) return;
           touchId = t.identifier;
+          invalidateZoneRect();
 
           const directHit = this.onTouchTapCheck?.(t.clientX, t.clientY) ?? null;
           if (directHit === 'tap') {
@@ -380,8 +442,34 @@ export class InputManager {
       if (this.keys.has('ArrowLeft')) right -= 1;
     }
 
-    fwd += this.touchMoveForward;
-    right += this.touchMoveRight;
+    // Frame-rate-independent stick smoothing (~30ms time constant): filters
+    // digitizer jitter & pixel quantization off the floating touch sticks
+    // without adding perceptible lag. Snaps to zero the moment the finger
+    // lifts, so releases stay instant (no ghost drift).
+    const stickK = 1 - Math.exp(-dt / 0.03);
+    this.smoothMoveFwd =
+      this.touchMoveForward === 0
+        ? 0
+        : this.smoothMoveFwd +
+          (this.touchMoveForward - this.smoothMoveFwd) * stickK;
+    this.smoothMoveRight =
+      this.touchMoveRight === 0
+        ? 0
+        : this.smoothMoveRight +
+          (this.touchMoveRight - this.smoothMoveRight) * stickK;
+    this.smoothStickX =
+      this.touchRightStickX === 0
+        ? 0
+        : this.smoothStickX +
+          (this.touchRightStickX - this.smoothStickX) * stickK;
+    this.smoothStickY =
+      this.touchRightStickY === 0
+        ? 0
+        : this.smoothStickY +
+          (this.touchRightStickY - this.smoothStickY) * stickK;
+
+    fwd += this.smoothMoveFwd;
+    right += this.smoothMoveRight;
 
     const sens = 0.0024;
     const yawDelta = -(this.mouseDeltaX + this.touchLookDeltaX) * sens;
@@ -432,21 +520,21 @@ export class InputManager {
 
     // Mobile right free-floating joystick turn (respects Turn Settings: snap / smooth / off)
     if (this.rightStickTurnMode === 'smooth') {
-      if (Math.abs(this.touchRightStickX) > 0.12) {
-        gpTurnYaw -= this.touchRightStickX * 2.55 * dt;
+      if (Math.abs(this.smoothStickX) > 0.12) {
+        gpTurnYaw -= this.smoothStickX * 2.55 * dt;
       }
-      if (Math.abs(this.touchRightStickY) > 0.14) {
-        gpTurnPitch -= this.touchRightStickY * 1.6 * dt;
+      if (Math.abs(this.smoothStickY) > 0.14) {
+        gpTurnPitch -= this.smoothStickY * 1.6 * dt;
       }
     } else if (this.rightStickTurnMode === 'snap') {
-      if (Math.abs(this.touchRightStickX) > 0.52 && this.rightStickSnapReady) {
-        gpTurnYaw -= Math.sign(this.touchRightStickX) * (Math.PI / 4);
+      if (Math.abs(this.smoothStickX) > 0.52 && this.rightStickSnapReady) {
+        gpTurnYaw -= Math.sign(this.smoothStickX) * (Math.PI / 4);
         this.rightStickSnapReady = false;
-      } else if (Math.abs(this.touchRightStickX) < 0.25) {
+      } else if (Math.abs(this.smoothStickX) < 0.25) {
         this.rightStickSnapReady = true;
       }
-      if (Math.abs(this.touchRightStickY) > 0.16) {
-        gpTurnPitch -= this.touchRightStickY * 1.45 * dt;
+      if (Math.abs(this.smoothStickY) > 0.16) {
+        gpTurnPitch -= this.smoothStickY * 1.45 * dt;
       }
     }
 
