@@ -2,6 +2,12 @@ import * as THREE from 'three';
 import { createRng } from '../procgen/labGenerator';
 import { Vec2 } from '../types';
 import { BOAT_DECK_Y, createRescueBoatModel } from './boatModel';
+import {
+  createConcreteTextures,
+  createHazardStripeTexture,
+  createWoodPlankTextures,
+  hasCanvasBackend,
+} from './textures';
 
 export { BOAT_DECK_Y };
 export const HARBOR_TOP_DECK_Y = 4.25;
@@ -466,15 +472,42 @@ export function buildEscapeHarbor(
   // =========================================================================
   // 4. SINGLE FLAT CONCRETE TOP DECK + SEAWALL FOR THE SUBMERSED LEVEL
   // =========================================================================
+  // Stylized concrete PBR (weathered slabs / seawall / treads / hatch)
+  const concreteTex = createConcreteTextures('#46545f', 16);
+  const seawallTex = createConcreteTextures('#33404a', 20);
+  const treadTex = createConcreteTextures('#4c5a66', 1);
+  const hatchTex = createConcreteTextures('#414f5a', 2);
   const deckConcreteMat = new THREE.MeshStandardMaterial({
-    color: 0x3b4854,
-    roughness: 0.78,
-    metalness: 0.22,
+    ...(concreteTex
+      ? { map: concreteTex.map, bumpMap: concreteTex.bumpMap, bumpScale: 0.035, roughnessMap: concreteTex.roughnessMap }
+      : {}),
+    color: concreteTex ? 0xffffff : 0x3b4854,
+    roughness: 0.85,
+    metalness: 0.18,
+  });
+  const treadConcreteMat = new THREE.MeshStandardMaterial({
+    ...(treadTex
+      ? { map: treadTex.map, bumpMap: treadTex.bumpMap, bumpScale: 0.025, roughnessMap: treadTex.roughnessMap }
+      : {}),
+    color: treadTex ? 0xffffff : 0x3b4854,
+    roughness: 0.85,
+    metalness: 0.18,
+  });
+  const hatchConcreteMat = new THREE.MeshStandardMaterial({
+    ...(hatchTex
+      ? { map: hatchTex.map, bumpMap: hatchTex.bumpMap, bumpScale: 0.03, roughnessMap: hatchTex.roughnessMap }
+      : {}),
+    color: hatchTex ? 0xdfe6ea : 0x3b4854,
+    roughness: 0.82,
+    metalness: 0.2,
   });
   const seawallMat = new THREE.MeshStandardMaterial({
-    color: 0x26313a,
-    roughness: 0.85,
-    metalness: 0.2,
+    ...(seawallTex
+      ? { map: seawallTex.map, bumpMap: seawallTex.bumpMap, bumpScale: 0.04, roughnessMap: seawallTex.roughnessMap }
+      : {}),
+    color: seawallTex ? 0xffffff : 0x26313a,
+    roughness: 0.9,
+    metalness: 0.15,
   });
   const steelTrimMat = new THREE.MeshStandardMaterial({
     color: 0x52616e,
@@ -552,9 +585,20 @@ export function buildEscapeHarbor(
   root.add(harborLocal);
 
   const stepGlowMat = new THREE.MeshBasicMaterial({ color: 0x39e5c6 });
+  const woodTex = createWoodPlankTextures('#6b4f36');
   const woodMat = new THREE.MeshStandardMaterial({
-    color: 0x5c4433,
-    roughness: 0.78,
+    ...(woodTex
+      ? { map: woodTex.map, bumpMap: woodTex.bumpMap, bumpScale: 0.03, roughnessMap: woodTex.roughnessMap }
+      : {}),
+    color: woodTex ? 0xffffff : 0x5c4433,
+    roughness: 0.82,
+  });
+  const woodMatLight = new THREE.MeshStandardMaterial({
+    ...(woodTex
+      ? { map: woodTex.map, bumpMap: woodTex.bumpMap, bumpScale: 0.03, roughnessMap: woodTex.roughnessMap }
+      : {}),
+    color: woodTex ? 0xd8c4a8 : 0x8a6f52,
+    roughness: 0.85,
   });
   const ironMat = new THREE.MeshStandardMaterial({
     color: 0x2b3640,
@@ -575,7 +619,7 @@ export function buildEscapeHarbor(
 
     const tread = new THREE.Mesh(
       new THREE.BoxGeometry(2.85, stepRise + 0.08, stepDepth + 0.06),
-      deckConcreteMat
+      treadConcreteMat
     );
     tread.position.set(0, sy - 0.04, sz);
     harborLocal.add(tread);
@@ -607,6 +651,13 @@ export function buildEscapeHarbor(
     rail.rotation.x = Math.PI / 2 + Math.atan2(HARBOR_TOP_DECK_Y, 5.3);
     rail.position.set(sx * 0.88, HARBOR_TOP_DECK_Y * 0.5 + 0.92, -3.0);
     harborLocal.add(rail);
+    // Vertical baluster posts from tread slope up to the handrail
+    for (const pz of [-1.1, -2.2, -3.3, -4.4]) {
+      const baseY = ((-0.3 - pz) / 5.35) * HARBOR_TOP_DECK_Y;
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.026, 0.92, 8), steelTrimMat);
+      post.position.set(sx * 0.88, baseY + 0.42, pz);
+      harborLocal.add(post);
+    }
   }
 
   const stairGlowLight = new THREE.PointLight(
@@ -630,15 +681,19 @@ export function buildEscapeHarbor(
 
   const leftHatchLeaf = new THREE.Mesh(
     new THREE.BoxGeometry(hatchWidth * 0.5, 0.24, hatchLength),
-    deckConcreteMat
+    hatchConcreteMat
   );
   const rightHatchLeaf = new THREE.Mesh(
     new THREE.BoxGeometry(hatchWidth * 0.5, 0.24, hatchLength),
-    deckConcreteMat
+    hatchConcreteMat
   );
+  const hatchHazardTex = hasCanvasBackend()
+    ? createHazardStripeTexture('#d9a01b', '#14181c', 3)
+    : null;
   const hazardStripeMat = new THREE.MeshStandardMaterial({
-    color: 0xd9a01b,
-    roughness: 0.5,
+    ...(hatchHazardTex ? { map: hatchHazardTex } : {}),
+    color: hatchHazardTex ? 0xffffff : 0xd9a01b,
+    roughness: 0.55,
   });
   for (const leaf of [leftHatchLeaf, rightHatchLeaf]) {
     // Trim depth extended 3cm beyond the leaf so front/back faces are NOT coplanar
@@ -653,6 +708,19 @@ export function buildEscapeHarbor(
     );
     hazard.position.z = hatchLength * 0.46;
     leaf.add(hazard);
+    // Stiffening ribs across the leaf top + a manual override hand-wheel
+    for (const rz of [-0.3, 0, 0.3]) {
+      const rib = new THREE.Mesh(new THREE.BoxGeometry(hatchWidth * 0.46, 0.035, 0.13), steelTrimMat);
+      rib.position.set(0, 0.135, hatchLength * rz);
+      leaf.add(rib);
+    }
+    const handWheel = new THREE.Mesh(new THREE.TorusGeometry(0.17, 0.022, 8, 20), steelTrimMat);
+    handWheel.rotation.x = Math.PI / 2;
+    handWheel.position.set(0, 0.17, 0);
+    leaf.add(handWheel);
+    const wheelPost = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.04, 0.08, 10), steelTrimMat);
+    wheelPost.position.y = 0.14;
+    leaf.add(wheelPost);
   }
   const hatchOpenOffset = hatchWidth * 0.62;
   leftHatchLeaf.position.x = -hatchWidth * 0.25 - hatchOpenOffset;
@@ -671,13 +739,20 @@ export function buildEscapeHarbor(
   pierBeams.position.set(0, pierY - 0.18, -8.8);
   harborLocal.add(pierBeams);
 
+  const plankBoltGeo = new THREE.CylinderGeometry(0.014, 0.014, 0.012, 8);
   for (let i = 0; i < 14; i++) {
     const plank = new THREE.Mesh(
       new THREE.BoxGeometry(3.05, 0.12, 0.4),
-      woodMat
+      i % 3 === 1 ? woodMatLight : woodMat
     );
     plank.position.set(0, pierY - 0.02, -5.85 - i * 0.45);
     harborLocal.add(plank);
+    // Hex bolt heads near both plank ends
+    for (const bx of [-1.32, 1.32]) {
+      const bolt = new THREE.Mesh(plankBoltGeo, ironMat);
+      bolt.position.set(bx, pierY + 0.046, -5.85 - i * 0.45);
+      harborLocal.add(bolt);
+    }
   }
 
   // Pier Safety Guardrails & Warm Dock Lanterns
@@ -715,6 +790,153 @@ export function buildEscapeHarbor(
         harborLocal.add(lantern);
       }
     }
+  }
+
+  // Tire fenders hung along the pier faces + coiled mooring ropes at the end
+  const tireMat = new THREE.MeshStandardMaterial({ color: 0x14181c, roughness: 0.95 });
+  const ropeMat = new THREE.MeshStandardMaterial({ color: 0x9a855e, roughness: 1 });
+  for (const sx of [-1, 1]) {
+    for (const tz of [-7.4, -9.9]) {
+      const tire = new THREE.Mesh(new THREE.TorusGeometry(0.27, 0.085, 10, 20), tireMat);
+      tire.rotation.y = Math.PI / 2;
+      tire.position.set(sx * 1.68, pierY - 0.42, tz);
+      harborLocal.add(tire);
+      const tireRope = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.5, 6), ropeMat);
+      tireRope.position.set(sx * 1.64, pierY - 0.05, tz);
+      harborLocal.add(tireRope);
+    }
+    for (let coil = 0; coil < 3; coil++) {
+      const ropeCoil = new THREE.Mesh(new THREE.TorusGeometry(0.23 - coil * 0.02, 0.042, 8, 22), ropeMat);
+      ropeCoil.rotation.x = Math.PI / 2;
+      ropeCoil.position.set(sx * 1.02, pierY + 0.07 + coil * 0.075, -11.3);
+      harborLocal.add(ropeCoil);
+    }
+  }
+
+  // Top-deck harbor dressing beside the stairwell (outside the escape rails):
+  // crate stack, rusty barrel + fuel can, floodlight pole, mooring bollards.
+  const crateMatTop = woodMat;
+  const makeHarborCrate = (x: number, y: number, z: number, s: number, rotY: number) => {
+    const crate = new THREE.Group();
+    crate.position.set(x, y, z);
+    crate.rotation.y = rotY;
+    const body = new THREE.Mesh(new THREE.BoxGeometry(s, s * 0.78, s * 0.85), crateMatTop);
+    body.position.y = s * 0.39;
+    crate.add(body);
+    for (const bx of [-1, 1]) {
+      for (const bz of [-1, 1]) {
+        const batten = new THREE.Mesh(new THREE.BoxGeometry(s * 0.09, s * 0.8, s * 0.09), ironMat);
+        batten.position.set(bx * s * 0.455, s * 0.39, bz * (s * 0.425 - s * 0.045));
+        crate.add(batten);
+      }
+    }
+    const lid = new THREE.Mesh(new THREE.BoxGeometry(s * 1.02, s * 0.09, s * 0.87), ironMat);
+    lid.position.y = s * 0.82;
+    crate.add(lid);
+    harborLocal.add(crate);
+  };
+  makeHarborCrate(-2.4, HARBOR_TOP_DECK_Y, -6.5, 0.9, 0.2);
+  makeHarborCrate(-2.35, HARBOR_TOP_DECK_Y + 0.74, -6.45, 0.68, -0.15);
+
+  const barrelMat = new THREE.MeshStandardMaterial({ color: 0x7a4a2a, metalness: 0.45, roughness: 0.62 });
+  const barrel = new THREE.Group();
+  barrel.position.set(2.5, HARBOR_TOP_DECK_Y, -6.3);
+  const barrelBody = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.3, 0.92, 18), barrelMat);
+  barrelBody.position.y = 0.46;
+  barrel.add(barrelBody);
+  for (const ry of [0.22, 0.7]) {
+    const rib = new THREE.Mesh(new THREE.TorusGeometry(0.305, 0.016, 8, 22), ironMat);
+    rib.rotation.x = Math.PI / 2;
+    rib.position.y = ry;
+    barrel.add(rib);
+  }
+  const barrelLid = new THREE.Mesh(new THREE.CylinderGeometry(0.29, 0.29, 0.03, 18), ironMat);
+  barrelLid.position.y = 0.935;
+  barrel.add(barrelLid);
+  harborLocal.add(barrel);
+  const fuelCan = new THREE.Mesh(
+    new THREE.BoxGeometry(0.34, 0.44, 0.18),
+    new THREE.MeshStandardMaterial({ color: 0xa83232, metalness: 0.3, roughness: 0.55 })
+  );
+  fuelCan.position.set(2.95, HARBOR_TOP_DECK_Y + 0.22, -6.75);
+  fuelCan.rotation.y = 0.4;
+  harborLocal.add(fuelCan);
+
+  // Floodlight pole aimed across the pier head
+  const floodPole = new THREE.Group();
+  floodPole.position.set(2.75, HARBOR_TOP_DECK_Y, -8.4);
+  const poleMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.06, 3.3, 12), ironMat);
+  poleMesh.position.y = 1.65;
+  floodPole.add(poleMesh);
+  const poleBase = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.28, 0.18, 14), deckConcreteMat);
+  poleBase.position.y = 0.09;
+  floodPole.add(poleBase);
+  const floodHead = new THREE.Group();
+  floodHead.position.y = 3.35;
+  floodHead.rotation.y = -Math.PI / 2;
+  floodHead.rotation.x = 0.22;
+  const floodBody = new THREE.Mesh(new THREE.BoxGeometry(0.52, 0.24, 0.14), ironMat);
+  floodHead.add(floodBody);
+  const floodLens = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.44, 0.17),
+    new THREE.MeshBasicMaterial({ color: 0xfff3d1 })
+  );
+  floodLens.position.z = 0.072;
+  floodHead.add(floodLens);
+  floodPole.add(floodHead);
+  harborLocal.add(floodPole);
+
+  // Mooring bollards flanking the top of the stairs
+  for (const bx of [-2.05, 2.05]) {
+    const bollard = new THREE.Group();
+    bollard.position.set(bx, HARBOR_TOP_DECK_Y, -5.85);
+    const postMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.1, 0.55, 14), ironMat);
+    postMesh.position.y = 0.275;
+    bollard.add(postMesh);
+    const capMesh = new THREE.Mesh(new THREE.SphereGeometry(0.1, 14, 8), ironMat);
+    capMesh.scale.y = 0.55;
+    capMesh.position.y = 0.55;
+    bollard.add(capMesh);
+    const bandMesh = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.096, 0.096, 0.09, 14, 1, true),
+      new THREE.MeshBasicMaterial({ color: 0xe8eef2 })
+    );
+    bandMesh.position.y = 0.42;
+    bollard.add(bandMesh);
+    harborLocal.add(bollard);
+  }
+
+  // Channel buoy bobbing past the pier head + distant rocky islets on the horizon
+  const buoy = new THREE.Group();
+  buoy.position.set(3.6, HARBOR_WATER_Y - 0.22, -17);
+  const buoyBody = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.22, 0.34, 0.7, 12),
+    new THREE.MeshStandardMaterial({ color: 0xc0392b, roughness: 0.55, metalness: 0.3 })
+  );
+  buoyBody.position.y = 0.3;
+  buoy.add(buoyBody);
+  const buoyTop = new THREE.Mesh(new THREE.ConeGeometry(0.2, 0.35, 12), ironMat);
+  buoyTop.position.y = 0.82;
+  buoy.add(buoyTop);
+  const buoyLamp = new THREE.Mesh(
+    new THREE.SphereGeometry(0.05, 10, 8),
+    new THREE.MeshBasicMaterial({ color: 0xff4757 })
+  );
+  buoyLamp.position.y = 1.05;
+  buoy.add(buoyLamp);
+  harborLocal.add(buoy);
+
+  const rockMat = new THREE.MeshStandardMaterial({ color: 0x3a464f, roughness: 0.95, flatShading: true });
+  for (const [rx, rz, rs] of [
+    [labCenter + 46, labCenter - 58, 9],
+    [labCenter - 62, labCenter + 38, 12],
+    [labCenter + 30, labCenter + 74, 7],
+  ] as const) {
+    const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(rs, 0), rockMat);
+    rock.position.set(rx, HARBOR_WATER_Y - rs * 0.35, rz);
+    rock.scale.set(1.4, 0.55, 1);
+    rock.rotation.y = rx * 0.1;
+    root.add(rock);
   }
 
   // =========================================================================
